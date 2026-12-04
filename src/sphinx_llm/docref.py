@@ -84,6 +84,9 @@ def _summary_id(target: str, settings: SummaryOptions) -> str:
     identity = asdict(settings)
     identity.pop("enabled")
     identity.pop("cache_path")
+    if identity["extra_body"] == summary_client.DEFAULT_EXTRA_BODY:
+        # Keep identifiers from before extra_body was configurable valid.
+        identity.pop("extra_body")
     return _stable_hash({"target": target, "settings": identity})
 
 
@@ -92,7 +95,6 @@ def _fingerprint(target: str, contents: str, settings: SummaryOptions) -> str:
         contents,
         settings,
         summary_client.SUMMARY_PROMPT_VERSION,
-        summary_client.DEFAULT_REASONING_EFFORT,
     )
 
 
@@ -114,10 +116,12 @@ def generate_summary(settings: SummaryOptions, contents: str) -> str:
             settings.model,
             base_url=settings.base_url,
             api_key_env=settings.api_key_env,
-            reasoning_effort=summary_client.DEFAULT_REASONING_EFFORT,
+            # Every request-body setting comes from extra_body.
+            reasoning_effort="",
             timeout=settings.timeout,
             use_environment_defaults=False,
             allow_insecure_auth=settings.allow_insecure_auth,
+            extra_body=settings.extra_body,
         )
     except summary_client.MissingGenerationDependenciesError:
         raise ExtensionError(
@@ -267,8 +271,8 @@ def _generated_record(
             }
         ),
         "generation_settings": {
-            "reasoning_effort": summary_client.DEFAULT_REASONING_EFFORT,
             "temperature": summary_client.SUMMARY_TEMPERATURE,
+            **settings.extra_body,
         },
     }
 
@@ -292,6 +296,9 @@ def _legacy_seed(
     fingerprint: str,
     settings: SummaryOptions,
 ) -> dict[str, Any] | None:
+    if settings.extra_body != summary_client.DEFAULT_EXTRA_BODY:
+        # Legacy summaries were generated with the default request body.
+        return None
     legacy_hashes = {
         hashlib.md5(contents.encode()).hexdigest(),
         summary_client.summary_fingerprint(

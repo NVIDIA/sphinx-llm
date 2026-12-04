@@ -220,6 +220,7 @@ Supported `conf.py` configuration options for `sphinx_llm.txt`.
 | `llms_txt_summary_model` | Model used for generated page descriptions. Required when generation is enabled. | `str` | `""` |
 | `llms_txt_summary_base_url` | Base URL of the OpenAI-compatible endpoint. An empty value uses the OpenAI client default. | `str` | `""` |
 | `llms_txt_summary_api_key_env` | Name of the environment variable containing the API key. Set to `""` only for an endpoint that deliberately requires no authentication. | `str` | `"OPENAI_API_KEY"` |
+| `llms_txt_summary_extra_body` | Fields merged into each chat-completions request body, overriding built-in fields such as `temperature`. A configured value replaces the default; `{}` sends no extra fields. The environment variable takes a JSON object. | `dict` | `{"reasoning_effort": "none"}` |
 | `llms_txt_summary_allow_insecure_auth` | Allow an API key to be sent to a non-loopback endpoint over plain HTTP. Use only for a trusted network where HTTPS is unavailable. | `bool` | `False` |
 | `llms_txt_summary_max_input_chars` | Maximum Markdown characters sent to the provider. The complete page is still hashed for cache invalidation. | `int` | `12000` |
 | `llms_txt_summary_timeout` | Provider request timeout in seconds. | `int` | `60` |
@@ -273,7 +274,7 @@ builds need different providers or models, or when you do not want to commit
 those settings to `conf.py`. The available variables are
 `SPHINX_LLM_SUMMARY_ENABLED`, `SPHINX_LLM_SUMMARY_PROVIDER`,
 `SPHINX_LLM_SUMMARY_MODEL`, `SPHINX_LLM_SUMMARY_BASE_URL`,
-`SPHINX_LLM_SUMMARY_API_KEY_ENV`,
+`SPHINX_LLM_SUMMARY_API_KEY_ENV`, `SPHINX_LLM_SUMMARY_EXTRA_BODY`,
 `SPHINX_LLM_SUMMARY_ALLOW_INSECURE_AUTH`,
 `SPHINX_LLM_SUMMARY_MAX_INPUT_CHARS`, `SPHINX_LLM_SUMMARY_TIMEOUT`, and
 `SPHINX_LLM_SUMMARY_CACHE_PATH`. Values resolve in this order: a
@@ -301,12 +302,26 @@ neither is possible on a trusted network, set
 API key without transport encryption and should not be used on untrusted
 networks.
 
+Request parameters are passed through to the endpoint rather than having a
+dedicated setting each. Use `llms_txt_summary_extra_body` for any field the
+endpoint understands, such as a reasoning effort your model accepts or
+provider-specific options:
+
+```python
+llms_txt_summary_extra_body = {
+    "reasoning_effort": "low",
+    "max_completion_tokens": 512,
+}
+```
+
+Valid fields and values depend on the endpoint and model.
+
 The versioned JSON cache is stored in the doctree directory by default and is
 written atomically. Cache entries hash the complete generated Markdown plus the
 provider, endpoint, model, prompt version, input limit, timeout, insecure-auth
-setting, and credential environment-variable name. Only the configured Markdown
-prefix is sent to the provider, but a change anywhere in a page invalidates that
-page alone. Restore
+setting, credential environment-variable name, and extra request-body fields.
+Only the configured Markdown prefix is sent to the provider, but a change
+anywhere in a page invalidates that page alone. Restore
 the doctree directory or configured cache path in CI to reuse summaries across
 jobs.
 
