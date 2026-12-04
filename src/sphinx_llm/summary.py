@@ -5,7 +5,8 @@
 import hashlib
 import ipaddress
 import os
-from typing import Optional
+from collections.abc import Mapping
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from sphinx.errors import ExtensionError
@@ -16,6 +17,9 @@ DEFAULT_MODEL = ""
 DEFAULT_MODEL_ENV = "OPENAI_MODEL"
 DEFAULT_REASONING_EFFORT = "none"
 DEFAULT_REASONING_EFFORT_ENV = "OPENAI_REASONING_EFFORT"
+# Request-body fields sent by the Sphinx extensions unless
+# llms_txt_summary_extra_body replaces them.
+DEFAULT_EXTRA_BODY = {"reasoning_effort": DEFAULT_REASONING_EFFORT}
 SYSTEM_PROMPT = "Keep responses concise and focused, avoiding unnecessary elaboration or additional context unless explicitly requested. Do not use bullet points, lists, or nested structures unless specifically asked. If a response requires further detail, prioritize the most relevant information and conclude promptly. Avoid apologies or mentions of limitations; simply deliver the most direct and straightforward answer."
 DEFAULT_API_KEY_ENV = "OPENAI_API_KEY"
 SUMMARY_PROMPT_VERSION = 2
@@ -100,8 +104,13 @@ def summarize_text(
     timeout: Optional[float] = None,
     use_environment_defaults: bool = True,
     allow_insecure_auth: bool = False,
+    extra_body: Optional[Mapping[str, Any]] = None,
 ) -> str:
-    """Generate a concise summary using an OpenAI-compatible chat endpoint."""
+    """Generate a concise summary using an OpenAI-compatible chat endpoint.
+
+    ``extra_body`` is merged into the request body after every built-in field,
+    so its keys override ``reasoning_effort`` and the default temperature.
+    """
     if use_environment_defaults:
         model = model or os.environ.get(DEFAULT_MODEL_ENV, "")
     if not isinstance(model, str) or not model.strip():
@@ -157,10 +166,15 @@ def summarize_text(
             },
         ],
     }
+    request_body: dict[str, Any] = {}
     if reasoning_effort:
         # extra_body retains compatibility with openai 1.0, while forwarding
         # the standard field understood by newer OpenAI-compatible endpoints.
-        completion_options["extra_body"] = {"reasoning_effort": reasoning_effort}
+        request_body["reasoning_effort"] = reasoning_effort
+    if extra_body:
+        request_body.update(extra_body)
+    if request_body:
+        completion_options["extra_body"] = request_body
     response = client.chat.completions.create(**completion_options)
     return _extract_summary(response)
 
@@ -172,6 +186,9 @@ def setup(app):
     app.add_config_value("llms_txt_summary_model", "", "env")
     app.add_config_value("llms_txt_summary_base_url", "", "env")
     app.add_config_value("llms_txt_summary_api_key_env", DEFAULT_API_KEY_ENV, "env")
+    app.add_config_value(
+        "llms_txt_summary_extra_body", dict(DEFAULT_EXTRA_BODY), "env", types=(dict,)
+    )
     app.add_config_value("llms_txt_summary_allow_insecure_auth", False, "env")
     app.add_config_value("llms_txt_summary_max_input_chars", 12_000, "env")
     app.add_config_value("llms_txt_summary_timeout", 60, "env")

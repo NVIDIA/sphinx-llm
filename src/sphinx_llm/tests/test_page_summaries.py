@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Acceptance tests for generated llms.txt page summaries."""
 
+import hashlib
 import json
 import sys
 import traceback
@@ -77,6 +78,7 @@ def test_sphinx_command_line_override_and_built_in_defaults(
     assert options.max_input_chars == 12_000
     assert options.timeout == 60
     assert options.cache_path == ""
+    assert options.extra_body == {"reasoning_effort": "none"}
 
 
 @pytest.mark.parametrize(
@@ -86,6 +88,8 @@ def test_sphinx_command_line_override_and_built_in_defaults(
         ("SPHINX_LLM_SUMMARY_ALLOW_INSECURE_AUTH", "maybe"),
         ("SPHINX_LLM_SUMMARY_MAX_INPUT_CHARS", "-1"),
         ("SPHINX_LLM_SUMMARY_MAX_INPUT_CHARS", "0"),
+        ("SPHINX_LLM_SUMMARY_EXTRA_BODY", "not json"),
+        ("SPHINX_LLM_SUMMARY_EXTRA_BODY", '["reasoning_effort", "high"]'),
     ],
 )
 def test_invalid_summary_environment_values_raise(
@@ -167,6 +171,8 @@ def test_summary_uses_bounded_markdown_and_complete_fingerprint(
         ("llms_txt_summary_max_input_chars", 100),
         ("llms_txt_summary_timeout", 15),
         ("llms_txt_summary_allow_insecure_auth", True),
+        ("llms_txt_summary_extra_body", {"reasoning_effort": "high"}),
+        ("llms_txt_summary_extra_body", {}),
     ],
 )
 def test_generation_setting_changes_invalidate_cache(
@@ -400,6 +406,7 @@ def test_all_environment_options(summary_generator, monkeypatch, tmp_path):
         "SPHINX_LLM_SUMMARY_MAX_INPUT_CHARS": "345",
         "SPHINX_LLM_SUMMARY_TIMEOUT": "12",
         "SPHINX_LLM_SUMMARY_CACHE_PATH": "env-cache.json",
+        "SPHINX_LLM_SUMMARY_EXTRA_BODY": '{"reasoning_effort": "high"}',
     }
     for name, value in values.items():
         monkeypatch.setenv(name, value)
@@ -414,6 +421,7 @@ def test_all_environment_options(summary_generator, monkeypatch, tmp_path):
     assert options.max_input_chars == 345
     assert options.timeout == 12
     assert options.cache_path == "env-cache.json"
+    assert options.extra_body == {"reasoning_effort": "high"}
 
 
 def test_default_disabled_path_does_not_import_provider_dependency(
@@ -439,8 +447,45 @@ def test_page_summary_disables_ambient_openai_defaults(
     with patch("sphinx_llm.summary.summarize_text", return_value="Summary.") as call:
         assert generator.get_page_description(markdown_file) == "Summary."
     assert call.call_args.kwargs["base_url"] == ""
-    assert call.call_args.kwargs["reasoning_effort"] == "none"
+    assert call.call_args.kwargs["reasoning_effort"] == ""
+    assert call.call_args.kwargs["extra_body"] == {"reasoning_effort": "none"}
     assert call.call_args.kwargs["use_environment_defaults"] is False
+
+
+def test_page_summary_forwards_extra_body(summary_generator, monkeypatch, tmp_path):
+    """The configured request-body fields reach the provider unchanged."""
+    monkeypatch.setenv("TEST_API_KEY", "secret")
+    extra_body = {
+        "temperature": 0.2,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    generator, markdown_file = summary_generator(
+        tmp_path, llms_txt_summary_extra_body=extra_body
+    )
+    with patch("sphinx_llm.summary.summarize_text", return_value="Summary.") as call:
+        assert generator.get_page_description(markdown_file) == "Summary."
+    assert call.call_args.kwargs["reasoning_effort"] == ""
+    assert call.call_args.kwargs["extra_body"] == extra_body
+
+
+def test_default_extra_body_keeps_existing_fingerprints(summary_generator, tmp_path):
+    """Caches written before extra_body was configurable remain valid."""
+    generator, _ = summary_generator(tmp_path)
+    options = generator._get_summary_options()
+    settings = {
+        "allow_insecure_auth": options.allow_insecure_auth,
+        "base_url": options.base_url,
+        "max_input_chars": options.max_input_chars,
+        "model": options.model,
+        "prompt_version": 2,
+        "provider": options.provider,
+        "reasoning_effort": "none",
+        "timeout": options.timeout,
+    }
+    previous = hashlib.sha256(
+        (json.dumps(settings, sort_keys=True) + "\0" + "Markdown").encode()
+    ).hexdigest()
+    assert MarkdownGenerator._summary_fingerprint("Markdown", options, 2) == previous
 
 
 @pytest.mark.parametrize(
