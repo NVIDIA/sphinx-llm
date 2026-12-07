@@ -632,6 +632,23 @@ def test_command_line_extra_body_reaches_markdown_build(
     assert {request.get("reasoning_effort") for request in requests} == {"high"}
 
 
+def test_markdown_build_environment_passes_extra_body_only_when_enabled(
+    clear_summary_environment, summary_generator, monkeypatch, tmp_path
+):
+    """Builds without summary generation do not hand off the request body."""
+    extra_body = {"reasoning_effort": "high"}
+    generator, _ = summary_generator(
+        tmp_path, llms_txt_summary_enabled=False, llms_txt_summary_extra_body=extra_body
+    )
+    assert "SPHINX_LLM_SUMMARY_EXTRA_BODY" not in (
+        generator._markdown_build_environment()
+    )
+
+    generator.app.config.llms_txt_summary_enabled = True
+    environment = generator._markdown_build_environment()
+    assert json.loads(environment["SPHINX_LLM_SUMMARY_EXTRA_BODY"]) == extra_body
+
+
 def test_page_summary_reports_missing_generation_dependencies(
     clear_summary_environment, summary_generator, monkeypatch, tmp_path
 ):
