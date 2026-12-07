@@ -35,7 +35,7 @@ docs = ["myst-parser>=1"]
 gen = ["openai>=1.55.3"]
 
 [dependency-groups]
-docs = ["nvidia-sphinx-theme>=0.0.9.post1"]
+docs = ["myst-parser>=1", "nvidia-sphinx-theme>=0.0.9.post1"]
 dev = [
     "coverage>=7.10",
     "llms-txt==0.0.6; python_version >= '3.10'",

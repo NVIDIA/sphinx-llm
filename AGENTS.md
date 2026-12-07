@@ -67,39 +67,32 @@ uv run --group docs sphinx-build docs/source docs/build/html
 
 ## Architecture
 
-### Core Extensions
+- `src/sphinx_llm/txt.py`: the `sphinx_llm.txt` extension. Runs the Markdown
+  sub-build and publishes Markdown versions and llms.txt indexes.
+- `src/sphinx_llm/markdown_builder.py`: the private `llms-markdown` builder used
+  inside the Markdown sub-build.
+- `src/sphinx_llm/extract_prose.py`: extracts link-free prose for page summaries.
+- `src/sphinx_llm/summary.py`: shared page-summary generation, configuration
+  and cache.
+- `src/sphinx_llm/docref.py`: the `sphinx_llm.docref` extension and directive.
 
-**`sphinx_llm.txt` (src/sphinx_llm/txt.py)**
+The reasons behind the design are recorded as architecture decision records in
+`docs/source/developers/adr/`.
 
-- Hooks into Sphinx's `builder-inited` and `build-finished` events
-- Spawns a parallel subprocess running `sphinx-build -b markdown` to generate
-  markdown files
-- The `MarkdownGenerator` class orchestrates:
-  1. Parallel markdown build (can be disabled via `llms_txt_build_parallel`
-     config)
-  2. Merging markdown output with HTML output (each page gets `.html.md`
-     extension)
-  3. Generating `llms-full.txt` (concatenated markdown)
-  4. Generating `llms.txt` (sitemap with descriptions)
-- Handles both `html` and `dirhtml` builders with different path structures
-- For `dirhtml` builder, supports three suffix modes via `llms_txt_suffix_mode`:
-  - `"file-suffix"`: Only generates `page/index.html.md` files
-  - `"url-suffix"`: Only generates URL-style `page.md` files
-  - `"both"` (default): Generates both formats for maximum compatibility
+## Domain Model
 
-**`sphinx_llm.docref` (src/sphinx_llm/docref.py)**
-
-- Parses directives into pending nodes and collects unique requests in the Sphinx
-  environment
-- Applies authored directive and `html_meta` overrides before consulting the
-  generated-summary cache
-- Generates missing summaries at `env-updated` through the shared OpenAI-compatible
-  client and `llms_txt_summary_*` configuration without modifying source files
-- Stores requests and effective state in the Sphinx environment, persists generated
-  records in the shared versioned page-summary cache, and supports purge/merge
-- Writes `sphinx-llm-summaries.json` with effective summaries and provenance
-- Requires the `gen` dependencies and an explicitly configured model for cache
-  misses
+- Read `GLOSSARY.md` and use its terms in code comments, documentation, issues
+  and pull requests. Don't use the words listed under _Avoid_.
+- Read the relevant ADRs in `docs/source/developers/adr/` before changing
+  behaviour they cover, and keep changes consistent with them.
+- Propose a new ADR only for a decision that is hard to reverse, surprising
+  without context, and the result of a real trade-off.
+- When a decision changes, add a new ADR for the new decision, describe the old
+  approach under its Considered Options, and delete the old ADR. Never reuse ADR
+  numbers.
+- Update `GLOSSARY.md` when a term is added, renamed or redefined. Keep it free
+  of implementation details and relative links; the docs include it through the
+  `docs/source/developers/glossary.md` symlink.
 
 ## Test Structure
 
