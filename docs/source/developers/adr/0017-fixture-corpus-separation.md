@@ -1,4 +1,4 @@
-# Test documentation is kept separate from the public site
+# ADR 0017: Test documentation is kept separate from the public site
 
 Integration tests build the **Integration fixture corpus** in
 `src/sphinx_llm/tests/fixtures/integration_docs/` with its own unthemed

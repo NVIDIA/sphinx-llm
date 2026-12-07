@@ -1,4 +1,4 @@
-# The library supports Python 3.9 and Sphinx 5.1 and tests the whole range
+# ADR 0016: Support Python 3.9 and Sphinx 5.1, and test the whole range
 
 sphinx-llm supports the oldest Python and Sphinx versions that its dependencies
 support, currently Python 3.9 and Sphinx 5.1, so the floor is not self-imposed.

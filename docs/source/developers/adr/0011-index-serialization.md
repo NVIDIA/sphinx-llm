@@ -1,4 +1,4 @@
-# Generated index entries are escaped with HTML references and carry no links
+# ADR 0011: Index entries use HTML escapes, and summaries carry no links
 
 Generated titles and **Page summaries** in an **llms.txt index** escape Markdown
 syntax with HTML character references (such as `&#91;` and `&#95;`) rather than

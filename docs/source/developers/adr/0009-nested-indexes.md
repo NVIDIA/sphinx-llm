@@ -1,4 +1,4 @@
-# Every published directory gets a scoped llms.txt index
+# ADR 0009: Every published directory gets a scoped llms.txt index
 
 For every directory that contains included pages, sphinx-llm writes a **Nested
 index** covering the pages beneath it, derived from the builder's actual output

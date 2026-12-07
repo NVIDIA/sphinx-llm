@@ -1,4 +1,4 @@
-# Internal links are resolved at publish time through link tokens
+# ADR 0003: Internal links are resolved at publish time through link tokens
 
 A page's Markdown is written to several paths at different depths (see ADR 0007)
 and concatenated into root-level files, so no single relative URL chosen at

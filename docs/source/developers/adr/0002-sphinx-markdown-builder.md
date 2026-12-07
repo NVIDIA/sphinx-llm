@@ -1,4 +1,4 @@
-# Markdown rendering builds on sphinx-markdown-builder
+# ADR 0002: Markdown rendering builds on sphinx-markdown-builder
 
 We render Markdown with `sphinx-markdown-builder` rather than maintaining our
 own docutils-to-Markdown translator. sphinx-llm extends it as a private

@@ -1,4 +1,4 @@
-# The Markdown sub-build runs as a separate, parallel Sphinx process
+# ADR 0001: The Markdown sub-build runs as a separate, parallel Sphinx process
 
 `sphinx_llm.txt` produces Markdown by running a **Markdown sub-build**: a second
 `sphinx-build` process, started when the **Primary build** starts and merged

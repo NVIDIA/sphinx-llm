@@ -1,4 +1,4 @@
-# Summary settings resolve command line, then environment, then conf.py
+# ADR 0015: Summary settings: command line, then environment, then conf.py
 
 Every `llms_txt_summary_*` option has a matching `SPHINX_LLM_SUMMARY_*`
 environment variable, and values resolve in the order `sphinx-build -D`

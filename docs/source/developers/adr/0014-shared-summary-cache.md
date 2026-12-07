@@ -1,4 +1,4 @@
-# Generated summaries live in one shared cache, never in source files
+# ADR 0014: Generated summaries live in one shared cache, never in source files
 
 Builds never modify source files. **Generated summaries** for both **llms.txt
 indexes** and **Docrefs** are stored in a single, versioned, atomically written

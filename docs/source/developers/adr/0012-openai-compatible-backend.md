@@ -1,4 +1,4 @@
-# Generation uses any OpenAI-compatible endpoint behind an optional extra
+# ADR 0012: Generation uses OpenAI-compatible endpoints via an optional extra
 
 The only generation backend is the OpenAI Python client talking to an
 OpenAI-compatible chat-completions endpoint, which covers OpenAI, NVIDIA NIM,

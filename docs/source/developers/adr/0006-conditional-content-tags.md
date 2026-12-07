@@ -1,4 +1,4 @@
-# The Markdown sub-build is its own output format, and builders set the audience
+# ADR 0006: The Markdown sub-build is its own format; builders set audience
 
 The **Markdown sub-build** sets its own builder and format tags; only custom
 tags are forwarded from the **Primary build**. In Markdown output,

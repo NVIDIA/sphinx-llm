@@ -1,4 +1,4 @@
-# Markdown versions follow the llms.txt v2 layouts with one canonical version
+# ADR 0007: Markdown layouts follow llms.txt v2, with one canonical version
 
 `llms_txt_suffix_mode` selects the **Layouts** a site publishes: `append`
 (`page.html.md`, plus `page.md` for non-root `dirhtml` pages), `replace`

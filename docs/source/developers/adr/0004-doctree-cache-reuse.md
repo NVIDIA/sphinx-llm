@@ -1,4 +1,4 @@
-# Sequential sub-builds reuse the primary doctree cache by default
+# ADR 0004: Sequential sub-builds reuse the primary doctree cache by default
 
 When the **Markdown sub-build** runs after the **Primary build**, it reads the
 primary build's doctree cache instead of parsing every source again, because

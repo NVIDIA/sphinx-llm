@@ -1,4 +1,4 @@
-# Unknown nodes are preserved as source, and their warnings are relayed
+# ADR 0005: Unknown nodes are preserved as source and their warnings relayed
 
 When the Markdown renderer meets an **Unknown node**, sphinx-llm writes the
 node's reStructuredText source into the **Markdown version** (inline code or an

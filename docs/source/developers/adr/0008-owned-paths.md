@@ -1,4 +1,4 @@
-# sphinx-llm only overwrites the paths it owns
+# ADR 0008: sphinx-llm only overwrites the paths it owns
 
 sphinx-llm overwrites only **Owned paths**: those selected by the current
 configuration. It never deletes files that it did not write in the current build

@@ -1,4 +1,4 @@
-# The full-text file is an opt-in, non-standard convenience
+# ADR 0010: The full-text file is an opt-in, non-standard convenience
 
 llms.txt v2 expects agents to read a small index and fetch the pages they need,
 and `llms-full.txt` is not part of it. sphinx-llm therefore generates the

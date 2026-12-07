@@ -1,4 +1,4 @@
-# Releases are published only from annotated version tags on main
+# ADR 0018: Releases are published only from annotated version tags on main
 
 The **Project version** comes from git tags through `hatch-vcs`. A release is
 cut by pushing an annotated `vMAJOR.MINOR.PATCH` tag on a chosen commit of

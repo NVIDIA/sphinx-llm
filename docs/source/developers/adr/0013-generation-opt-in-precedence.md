@@ -1,4 +1,4 @@
-# Generation is opt-in, authored summaries win, and failures stop the build
+# ADR 0013: Generation is opt-in, authored summaries win, failures stop builds
 
 **Generated summaries** are produced only when `llms_txt_summary_enabled` is
 set, so page content is sent to a third party only by explicit choice. A page's
