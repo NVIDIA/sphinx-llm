@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.9"
 resolution-markers = [
     "python_full_version >= '3.12'",
@@ -1813,8 +1813,13 @@ dev = [
     { name = "sphinx-autobuild", version = "2025.8.25", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
 docs = [
+    { name = "myst-parser", version = "4.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
+    { name = "myst-parser", version = "5.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "nvidia-sphinx-theme", marker = "python_full_version >= '3.10'" },
 ]
+
+[package.group-requires-python]
+docs = ">=3.10"
 
 [package.metadata]
 requires-dist = [
@@ -1837,7 +1842,10 @@ dev = [
     { name = "pytest-xdist", specifier = ">=3.8" },
     { name = "sphinx-autobuild", specifier = ">=2024.10.3" },
 ]
-docs = [{ name = "nvidia-sphinx-theme", marker = "python_full_version >= '3.10'", specifier = ">=0.0.9.post1" }]
+docs = [
+    { name = "myst-parser", marker = "python_full_version >= '3.10'", specifier = ">=1" },
+    { name = "nvidia-sphinx-theme", marker = "python_full_version >= '3.10'", specifier = ">=0.0.9.post1" },
+]
 
 [[package]]
 name = "sphinx-markdown-builder"

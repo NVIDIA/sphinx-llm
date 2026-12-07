@@ -73,3 +73,9 @@ See the `configuration table
 <https://github.com/NVIDIA/sphinx-llm#configuration>`_ for the options' defaults
 and behavior. The generated `Markdown version <index.html.md>`_ is built from
 its own source read rather than the HTML doctree cache.
+
+.. toctree::
+   :caption: Developers
+   :maxdepth: 1
+
+   developers/index
