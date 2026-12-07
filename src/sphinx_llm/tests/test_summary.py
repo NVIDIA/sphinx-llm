@@ -125,6 +125,26 @@ def test_summarize_text_can_omit_reasoning_effort(openai_response, monkeypatch):
     )
 
 
+def test_summarize_text_merges_extra_body_over_built_in_fields(
+    openai_response, monkeypatch
+):
+    """Extra body fields are forwarded and override built-in request fields."""
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+    response = openai_response("Summary.")
+
+    with patch("openai.OpenAI") as mock_openai:
+        mock_openai.return_value.chat.completions.create.return_value = response
+        summarize_text(
+            "Page contents.",
+            "test-model",
+            reasoning_effort="none",
+            extra_body={"reasoning_effort": "high", "temperature": 0.5},
+        )
+
+    kwargs = mock_openai.return_value.chat.completions.create.call_args.kwargs
+    assert kwargs["extra_body"] == {"reasoning_effort": "high", "temperature": 0.5}
+
+
 def test_summarize_text_can_disable_environment_defaults(openai_response, monkeypatch):
     """Dedicated adapters can isolate themselves from ambient OPENAI settings."""
     monkeypatch.setenv("OPENAI_BASE_URL", "https://ambient.example/v1")

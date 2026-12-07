@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import time
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -409,6 +410,7 @@ def test_incremental_cache_hit_and_target_content_invalidation(
         "allow_insecure_auth",
         "max_input_chars",
         "timeout",
+        "extra_body",
         "prompt_version",
     ],
 )
@@ -448,6 +450,8 @@ def test_generation_setting_changes_invalidate_cache(
         second_overrides["llms_txt_summary_max_input_chars"] = 100
     elif changed_setting == "timeout":
         second_overrides["llms_txt_summary_timeout"] = 15
+    elif changed_setting == "extra_body":
+        second_overrides["llms_txt_summary_extra_body"] = {"reasoning_effort": "high"}
     else:
         monkeypatch.setattr(
             summary_client,
@@ -549,6 +553,43 @@ def test_legacy_hash_seeds_cache_without_modifying_source(
     [summary] = _report(output_dir)["summaries"]
     assert summary["origin"] == "generated"
     assert summary["model"] == "legacy-model"
+
+
+def test_legacy_hash_does_not_seed_cache_with_custom_extra_body(
+    fake_summary_generator,
+    build_sphinx_app,
+    docref_project,
+    tmp_path,
+    monkeypatch,
+):
+    target_text = "Target\n\nThe first target paragraph."
+    legacy_hash = hashlib.md5(target_text.encode()).hexdigest()
+    index = (
+        "Index\n=====\n\n"
+        ".. toctree::\n"
+        "   :hidden:\n\n"
+        "   target\n\n"
+        ".. docref:: target\n"
+        f"   :hash: {legacy_hash}\n\n"
+        "   A legacy generated summary.\n"
+    )
+    source_dir = docref_project(tmp_path, index=index)
+    calls: list = []
+    monkeypatch.setattr(
+        docref, "generate_summary", fake_summary_generator(calls, "Regenerated")
+    )
+
+    _, output_dir, _ = build_sphinx_app(
+        source_dir,
+        confoverrides={
+            "llms_txt_summary_enabled": True,
+            "llms_txt_summary_extra_body": {"reasoning_effort": "high"},
+        },
+    )
+
+    assert len(calls) == 1
+    [summary] = _report(output_dir)["summaries"]
+    assert summary["summary"] == "Regenerated 1."
 
 
 def test_environment_configuration_and_report_do_not_expose_secrets(
@@ -751,6 +792,41 @@ def test_merge_docref_data_merges_worker_requests():
     assert docref._requests(env) == other.sphinx_llm_summary_requests
 
 
+def test_default_extra_body_keeps_existing_summary_ids():
+    """Docref cache keys written before extra_body was configurable stay valid."""
+    settings = docref.SummaryOptions(
+        enabled=True,
+        provider="openai-compatible",
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key_env="OPENAI_API_KEY",
+        allow_insecure_auth=False,
+        max_input_chars=12_000,
+        timeout=60,
+        cache_path="",
+    )
+    previous_identity = {
+        "provider": "openai-compatible",
+        "model": "test-model",
+        "base_url": "https://example.invalid/v1",
+        "api_key_env": "OPENAI_API_KEY",
+        "allow_insecure_auth": False,
+        "max_input_chars": 12_000,
+        "timeout": 60,
+    }
+    previous = hashlib.sha256(
+        json.dumps(
+            {"target": "target", "settings": previous_identity},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+    assert docref._summary_id("target", settings) == previous
+    custom = replace(settings, extra_body={"reasoning_effort": "high"})
+    assert docref._summary_id("target", custom) != previous
+
+
 def test_generate_summary_forwards_shared_limits_and_security(monkeypatch):
     settings = docref.SummaryOptions(
         enabled=True,
@@ -779,10 +855,11 @@ def test_generate_summary_forwards_shared_limits_and_security(monkeypatch):
             {
                 "base_url": "https://example.invalid/v1",
                 "api_key_env": "",
-                "reasoning_effort": "none",
+                "reasoning_effort": "",
                 "timeout": 12,
                 "use_environment_defaults": False,
                 "allow_insecure_auth": True,
+                "extra_body": {"reasoning_effort": "none"},
             },
         )
     ]

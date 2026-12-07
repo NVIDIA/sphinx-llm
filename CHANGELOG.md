@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Added `llms_txt_summary_extra_body` and `SPHINX_LLM_SUMMARY_EXTRA_BODY` to pass
+  request-body fields such as reasoning effort or token limits through to the
+  summary provider. The default keeps sending `reasoning_effort: "none"`.
 - Added `llms_txt_details` for unquoted introductory Markdown after the project
   description blockquote in generated root and nested `llms.txt` indexes.
 - Added `llms_txt_suppress_unknown_node_warnings` for opt-in suppression of all
