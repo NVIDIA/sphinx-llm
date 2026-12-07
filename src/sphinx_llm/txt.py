@@ -1171,15 +1171,13 @@ class MarkdownGenerator:
 
         Sphinx folds ``-D name.key=value`` dictionary overrides into the
         configuration instead of keeping them as overrides, so they cannot be
-        forwarded with ``-D``. When generation is enabled, pass the resolved
-        request body through the environment variable, which the subprocess
-        resolves before conf.py.
+        forwarded with ``-D``. Pass the resolved request body through the
+        environment variable, which the subprocess resolves before conf.py.
+        This also applies with generation disabled, because docref still looks
+        up and prunes cached summaries keyed on the request body.
         """
         environment = os.environ.copy()
         try:
-            if not self._summary_enabled():
-                # The subprocess makes no provider requests.
-                return environment
             extra_body = self._get_summary_extra_body()
         except ExtensionError:
             # Leave invalid values for the subprocess to report when used.

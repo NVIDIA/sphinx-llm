@@ -632,21 +632,38 @@ def test_command_line_extra_body_reaches_markdown_build(
     assert {request.get("reasoning_effort") for request in requests} == {"high"}
 
 
-def test_markdown_build_environment_passes_extra_body_only_when_enabled(
-    clear_summary_environment, summary_generator, monkeypatch, tmp_path
+def test_disabled_generation_reuses_command_line_extra_body_cache(
+    build_example_docs, monkeypatch, summary_server, tmp_path
 ):
-    """Builds without summary generation do not hand off the request body."""
-    extra_body = {"reasoning_effort": "high"}
-    generator, _ = summary_generator(
-        tmp_path, llms_txt_summary_enabled=False, llms_txt_summary_extra_body=extra_body
-    )
-    assert "SPHINX_LLM_SUMMARY_EXTRA_BODY" not in (
-        generator._markdown_build_environment()
+    """Cached docref summaries keyed on a ``-D`` body survive disabled builds.
+
+    Generation can be off while the cache is still read, so the Markdown
+    subprocess must resolve the same request body as the primary build.
+    """
+    monkeypatch.setenv("TEST_API_KEY", "secret")
+    base_url, requests = summary_server
+    cache_path = tmp_path / "summaries.json"
+    overrides = {
+        "llms_txt_summary_model": "test-model",
+        "llms_txt_summary_base_url": base_url,
+        "llms_txt_summary_api_key_env": "TEST_API_KEY",
+        "llms_txt_summary_cache_path": str(cache_path),
+        "llms_txt_summary_extra_body.reasoning_effort": "high",
+    }
+    build_example_docs("html", {**overrides, "llms_txt_summary_enabled": True})
+    assert requests
+    cached = json.loads(cache_path.read_text(encoding="utf-8"))["summaries"]
+    docref_keys = {key for key in cached if key.startswith("docref:")}
+    assert docref_keys
+
+    _, build_dir, _ = build_example_docs(
+        "html", {**overrides, "llms_txt_summary_enabled": False}
     )
 
-    generator.app.config.llms_txt_summary_enabled = True
-    environment = generator._markdown_build_environment()
-    assert json.loads(environment["SPHINX_LLM_SUMMARY_EXTRA_BODY"]) == extra_body
+    cached = json.loads(cache_path.read_text(encoding="utf-8"))["summaries"]
+    assert docref_keys <= set(cached)
+    markdown = (build_dir / "test.html.md").read_text(encoding="utf-8")
+    assert "Generated summary with" in markdown
 
 
 def test_page_summary_reports_missing_generation_dependencies(
