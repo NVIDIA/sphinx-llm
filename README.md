@@ -220,7 +220,7 @@ Supported `conf.py` configuration options for `sphinx_llm.txt`.
 | `llms_txt_summary_model` | Model used for generated page descriptions. Required when generation is enabled. | `str` | `""` |
 | `llms_txt_summary_base_url` | Base URL of the OpenAI-compatible endpoint. An empty value uses the OpenAI client default. | `str` | `""` |
 | `llms_txt_summary_api_key_env` | Name of the environment variable containing the API key. Set to `""` only for an endpoint that deliberately requires no authentication. | `str` | `"OPENAI_API_KEY"` |
-| `llms_txt_summary_extra_body` | Fields merged into each chat-completions request body, overriding built-in fields such as `temperature`. A configured value replaces the default; `{}` sends no extra fields. The environment variable takes a JSON object. | `dict` | `{"reasoning_effort": "none"}` |
+| `llms_txt_summary_extra_body` | Fields merged into each chat-completions request body, overriding built-in fields such as `temperature`. A configured value replaces the default; `{}` sends no extra fields. The environment variable takes a JSON object; a blank value counts as unset. | `dict` | `{"reasoning_effort": "none"}` |
 | `llms_txt_summary_allow_insecure_auth` | Allow an API key to be sent to a non-loopback endpoint over plain HTTP. Use only for a trusted network where HTTPS is unavailable. | `bool` | `False` |
 | `llms_txt_summary_max_input_chars` | Maximum Markdown characters sent to the provider. The complete page is still hashed for cache invalidation. | `int` | `12000` |
 | `llms_txt_summary_timeout` | Provider request timeout in seconds. | `int` | `60` |
@@ -302,10 +302,9 @@ neither is possible on a trusted network, set
 API key without transport encryption and should not be used on untrusted
 networks.
 
-Request parameters are passed through to the endpoint rather than having a
-dedicated setting each. Use `llms_txt_summary_extra_body` for any field the
-endpoint understands, such as a reasoning effort your model accepts or
-provider-specific options:
+Request parameters such as a reasoning effort your model accepts, token limits,
+or provider-specific options go in `llms_txt_summary_extra_body`. Valid fields
+and values depend on the endpoint and model:
 
 ```python
 llms_txt_summary_extra_body = {
@@ -314,7 +313,14 @@ llms_txt_summary_extra_body = {
 }
 ```
 
-Valid fields and values depend on the endpoint and model.
+On the command line, Sphinx sets individual keys with
+`-D llms_txt_summary_extra_body.reasoning_effort=low`. Sphinx treats these like
+`conf.py` values, so `SPHINX_LLM_SUMMARY_EXTRA_BODY` takes precedence over them.
+
+> [!WARNING]
+> `llms_txt_summary_extra_body` values are stored in plain text in the summary
+> cache and the Sphinx environment, which CI may restore between jobs. Do not put
+> credentials in it; use `llms_txt_summary_api_key_env` for the API key.
 
 The versioned JSON cache is stored in the doctree directory by default and is
 written atomically. Cache entries hash the complete generated Markdown plus the

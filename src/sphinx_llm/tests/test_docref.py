@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import time
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -789,6 +790,41 @@ def test_merge_docref_data_merges_worker_requests():
     docref.merge_docref_data(None, env, ["worker"], other)
 
     assert docref._requests(env) == other.sphinx_llm_summary_requests
+
+
+def test_default_extra_body_keeps_existing_summary_ids():
+    """Docref cache keys written before extra_body was configurable stay valid."""
+    settings = docref.SummaryOptions(
+        enabled=True,
+        provider="openai-compatible",
+        model="test-model",
+        base_url="https://example.invalid/v1",
+        api_key_env="OPENAI_API_KEY",
+        allow_insecure_auth=False,
+        max_input_chars=12_000,
+        timeout=60,
+        cache_path="",
+    )
+    previous_identity = {
+        "provider": "openai-compatible",
+        "model": "test-model",
+        "base_url": "https://example.invalid/v1",
+        "api_key_env": "OPENAI_API_KEY",
+        "allow_insecure_auth": False,
+        "max_input_chars": 12_000,
+        "timeout": 60,
+    }
+    previous = hashlib.sha256(
+        json.dumps(
+            {"target": "target", "settings": previous_identity},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+    assert docref._summary_id("target", settings) == previous
+    custom = replace(settings, extra_body={"reasoning_effort": "high"})
+    assert docref._summary_id("target", custom) != previous
 
 
 def test_generate_summary_forwards_shared_limits_and_security(monkeypatch):

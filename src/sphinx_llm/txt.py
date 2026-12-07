@@ -54,6 +54,9 @@ from .summary import (
 from .version import __version__
 
 logger = logging.getLogger(__name__)
+
+EXTRA_BODY_CONFIG = "llms_txt_summary_extra_body"
+EXTRA_BODY_ENV = "SPHINX_LLM_SUMMARY_EXTRA_BODY"
 LINK_TOKEN_PATTERN = re.compile(rf"{re.escape(LINK_TOKEN_PREFIX)}[0-9a-f]{{32}}")
 UNKNOWN_NODE_WARNING_PATTERN = re.compile(
     r"^(?:(?P<source>.+?):(?:(?P<line>[0-9]+):|:)\s+)?WARNING:\s+"
@@ -637,6 +640,9 @@ class MarkdownGenerator:
             # build. Without forwarding these, the markdown sub-build reloads
             # conf.py defaults and can behave differently from the HTML build.
             for name, value in self.app.config.overrides.items():
+                if name == EXTRA_BODY_CONFIG:
+                    # Forwarded below as the resolved value.
+                    continue
                 if isinstance(value, bool):
                     value = "1" if value else "0"
                 sphinx_build_cmd += ["-D", f"{name}={value}"]
@@ -677,6 +683,7 @@ class MarkdownGenerator:
                         sphinx_build_cmd,
                         stdout=self.md_build_logfile,
                         stderr=self.md_build_logfile,
+                        env=self._markdown_build_environment(),
                     )
             except Exception as exc:
                 logger.error(f"Failed to run sphinx-build subprocess: {exc}")
@@ -1154,11 +1161,38 @@ class MarkdownGenerator:
         if not isinstance(value, Mapping):
             raise ExtensionError(f"{env_name} must be a JSON object")
         try:
-            # Round-trip to reject values the request cannot serialize and to
-            # detach the result from the mutable configuration value.
+            # Round-trip to reject values the request cannot serialize.
             return json.loads(json.dumps(dict(value), sort_keys=True))
         except (TypeError, ValueError):
             raise ExtensionError(f"{env_name} must be a JSON object") from None
+
+    def _markdown_build_environment(self) -> dict[str, str]:
+        """Return the Markdown subprocess environment.
+
+        Sphinx folds ``-D name.key=value`` dictionary overrides into the
+        configuration instead of keeping them as overrides, so they cannot be
+        forwarded with ``-D``. Pass the resolved request body through the
+        environment variable, which the subprocess resolves before conf.py.
+        """
+        environment = os.environ.copy()
+        try:
+            extra_body = self._get_summary_extra_body()
+        except ExtensionError:
+            # Leave invalid values for the subprocess to report when used.
+            return environment
+        environment[EXTRA_BODY_ENV] = json.dumps(extra_body, sort_keys=True)
+        return environment
+
+    def _get_summary_extra_body(self) -> dict[str, Any]:
+        """Resolve the request-body fields; a blank value counts as unset."""
+        value = self._configured_summary_value(
+            EXTRA_BODY_CONFIG, EXTRA_BODY_ENV, DEFAULT_EXTRA_BODY
+        )
+        if isinstance(value, str) and not value.strip():
+            value = getattr(self.app.config, EXTRA_BODY_CONFIG, DEFAULT_EXTRA_BODY)
+        if isinstance(value, str) and not value.strip():
+            value = DEFAULT_EXTRA_BODY
+        return self._parse_summary_extra_body(value, EXTRA_BODY_ENV)
 
     def _summary_enabled(self) -> bool:
         """Return whether page summaries are explicitly enabled."""
@@ -1228,13 +1262,7 @@ class MarkdownGenerator:
                 "",
             )
         ).strip()
-        extra_body_env = "SPHINX_LLM_SUMMARY_EXTRA_BODY"
-        extra_body = self._parse_summary_extra_body(
-            self._configured_summary_value(
-                "llms_txt_summary_extra_body", extra_body_env, DEFAULT_EXTRA_BODY
-            ),
-            extra_body_env,
-        )
+        extra_body = self._get_summary_extra_body()
         return SummaryOptions(
             enabled=self._summary_enabled(),
             provider=provider,

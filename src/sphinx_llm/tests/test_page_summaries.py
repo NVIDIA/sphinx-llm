@@ -81,6 +81,21 @@ def test_sphinx_command_line_override_and_built_in_defaults(
     assert options.extra_body == {"reasoning_effort": "none"}
 
 
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_blank_extra_body_environment_is_unset(
+    summary_generator, monkeypatch, tmp_path, blank
+):
+    """A blank environment variable falls back to conf.py, then the default."""
+    monkeypatch.setenv("SPHINX_LLM_SUMMARY_EXTRA_BODY", blank)
+    generator, _ = summary_generator(
+        tmp_path, llms_txt_summary_extra_body={"reasoning_effort": "low"}
+    )
+    assert generator._get_summary_options().extra_body == {"reasoning_effort": "low"}
+
+    generator, _ = summary_generator(tmp_path / "default")
+    assert generator._get_summary_options().extra_body == {"reasoning_effort": "none"}
+
+
 @pytest.mark.parametrize(
     ("env_name", "value"),
     [
@@ -587,6 +602,34 @@ def test_page_summaries_in_full_build_matrix(
     assert meta_line.endswith(f": {authored}")
     assert requests
     assert all(authored not in str(request) for request in requests)
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_command_line_extra_body_reaches_markdown_build(
+    build_example_docs, monkeypatch, summary_server, parallel
+):
+    """A ``-D`` dictionary override applies to every provider request.
+
+    Sphinx folds ``-D name.key=value`` into the configuration and drops it from
+    the overrides forwarded to the Markdown subprocess, which also generates
+    docref summaries.
+    """
+    monkeypatch.setenv("TEST_API_KEY", "secret")
+    base_url, requests = summary_server
+    build_example_docs(
+        "html",
+        {
+            "llms_txt_build_parallel": parallel,
+            "llms_txt_summary_enabled": True,
+            "llms_txt_summary_model": "test-model",
+            "llms_txt_summary_base_url": base_url,
+            "llms_txt_summary_api_key_env": "TEST_API_KEY",
+            "llms_txt_summary_extra_body.reasoning_effort": "high",
+        },
+    )
+
+    assert requests
+    assert {request.get("reasoning_effort") for request in requests} == {"high"}
 
 
 def test_page_summary_reports_missing_generation_dependencies(
