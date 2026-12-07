@@ -401,6 +401,46 @@ def test_incremental_cache_hit_and_target_content_invalidation(
     assert "Regenerated 1." in (output_dir / "index.html").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("change", ["environment", "prompt_version"])
+def test_summary_change_without_source_change_rewrites_consumers(
+    fake_summary_generator,
+    build_sphinx_app,
+    docref_project,
+    tmp_path,
+    monkeypatch,
+    change,
+):
+    """Consumers are rewritten when only a non-config input changes a summary."""
+    source_dir = docref_project(tmp_path, index=_automatic_index())
+    monkeypatch.setenv("SPHINX_LLM_SUMMARY_MODEL", "model-a")
+    overrides = {"llms_txt_summary_enabled": True}
+    monkeypatch.setattr(docref, "generate_summary", fake_summary_generator([]))
+    app, output_dir, _ = build_sphinx_app(source_dir, confoverrides=overrides)
+    index_html = output_dir / "index.html"
+    assert "Generated summary 1." in index_html.read_text(encoding="utf-8")
+    # Unchanged summaries do not schedule extra writes.
+    assert docref.update_summaries(app, app.env) == []
+
+    if change == "environment":
+        monkeypatch.setenv("SPHINX_LLM_SUMMARY_MODEL", "model-b")
+    else:
+        monkeypatch.setattr(
+            summary_client,
+            "SUMMARY_PROMPT_VERSION",
+            summary_client.SUMMARY_PROMPT_VERSION + 1,
+        )
+    calls: list = []
+    monkeypatch.setattr(
+        docref, "generate_summary", fake_summary_generator(calls, "Changed")
+    )
+    build_sphinx_app(source_dir, freshenv=False, confoverrides=overrides)
+
+    assert len(calls) == 1
+    html = index_html.read_text(encoding="utf-8")
+    assert "Changed 1." in html
+    assert "Generated summary 1." not in html
+
+
 @pytest.mark.parametrize(
     "changed_setting",
     [

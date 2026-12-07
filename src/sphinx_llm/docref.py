@@ -320,8 +320,21 @@ def _legacy_seed(
     return None
 
 
-def update_summaries(app: Sphinx, env) -> None:
-    """Choose effective summaries and generate each missing cache entry once."""
+def _rendered(selected: dict[str, Any] | None) -> tuple[Any, Any] | None:
+    """Return the parts of an effective summary that affect rendered output."""
+    if selected is None:
+        return None
+    return selected.get("origin"), selected.get("summary")
+
+
+def update_summaries(app: Sphinx, env) -> list[str]:
+    """Choose effective summaries and generate each missing cache entry once.
+
+    Return unchanged consumer documents whose rendered summary changed, such as
+    after a provider setting changed only in the environment, so Sphinx
+    rewrites them. Reread documents were purged and are written anyway.
+    """
+    previous = dict(_effective(env))
     requests = _requests(env)
     cache = _cache(env)
     generator = MarkdownGenerator(app)
@@ -446,6 +459,14 @@ def update_summaries(app: Sphinx, env) -> None:
                 error,
             )
     setattr(env, EFFECTIVE_ATTRIBUTE, effective)
+    return sorted(
+        {
+            requests[request_id]["source_docname"]
+            for request_id, selected in effective.items()
+            if request_id in previous
+            and _rendered(previous[request_id]) != _rendered(selected)
+        }
+    )
 
 
 def _clear_sphinx_doctree_cache(env, docnames) -> None:
