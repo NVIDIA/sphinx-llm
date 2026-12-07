@@ -19,6 +19,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Fixed incremental builds keeping stale `docref` summaries in pages whose
+  sources did not change when the summary changed for another reason, such as
+  a provider setting supplied only through an environment variable.
 - Fixed an extra blank line after the project description blockquote in
   generated `llms.txt` indexes.
 - Fixed the default `llms.txt` project description to use the package summary
