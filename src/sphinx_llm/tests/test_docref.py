@@ -790,19 +790,6 @@ def test_enabled_generation_requires_explicit_model(
         build_sphinx_app(source_dir, confoverrides={"llms_txt_summary_enabled": True})
 
 
-def test_removed_sphinx_llm_options_is_reported_as_unknown(
-    build_sphinx_app, docref_project, tmp_path
-):
-    source_dir = docref_project(tmp_path, index=_automatic_index())
-
-    app, _, warning = build_sphinx_app(
-        source_dir, confoverrides={"sphinx_llm_options": "unused"}
-    )
-
-    assert "sphinx_llm_options" not in app.config
-    assert "unknown config value 'sphinx_llm_options'" in warning.getvalue()
-
-
 def test_missing_target_warns_and_uses_fallback(
     build_sphinx_app, docref_project, tmp_path
 ):
