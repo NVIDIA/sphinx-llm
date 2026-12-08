@@ -14,6 +14,13 @@ serves two purposes:
 2. **Leveraging LLMs to generate content** - Uses LLMs to generate static
    content during builds (e.g., the `docref` directive for page summaries)
 
+## Skills
+
+Read the matching skill before starting these tasks:
+
+- Resolving a GitHub issue: `.agents/skills/resolve-issue/SKILL.md`
+- Opening or updating a pull request: `.agents/skills/making-a-pr/SKILL.md`
+
 ## Development Commands
 
 Prefer using Git worktrees for development.
