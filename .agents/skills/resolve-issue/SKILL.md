@@ -48,8 +48,12 @@ Once you've confirmed the issue is ready for implementation, follow this TDD wor
 
 #### Step 3a: Write Tests First
 
+Write failing tests for code the change adds or modifies. When the change only
+removes code, such as dead code or an unused option, go straight to Step 3b and
+let the existing suite show that nothing still depends on it.
+
 - Review the existing test structure in `src/sphinx_llm/tests/`
-- Write new test(s) that verify the desired functionality described in the
+- Write new test(s) that verify the new or changed behavior described in the
   issue
 - The tests should **fail initially** (since the feature isn't implemented yet)
 - Run the tests to confirm they fail as expected:
@@ -103,7 +107,8 @@ You should:
 1. Run `gh issue view 42 --repo NVIDIA/sphinx-llm` (or use an available web
    browsing or fetching tool)
 2. Check for a `ready` or `good ai issue` label
-3. If either label is present, write tests in `src/sphinx_llm/tests/`
+3. If either label is present, write tests in `src/sphinx_llm/tests/` for the
+   code being added or modified
 4. Implement the feature
 5. Update docs in `docs/source/`
 6. Run tests and linting
