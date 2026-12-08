@@ -81,8 +81,14 @@ def test_summarize_text_requires_an_explicit_model(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "secret")
     monkeypatch.delenv("OPENAI_MODEL", raising=False)
 
-    with pytest.raises(ExtensionError, match="summary model"):
+    with pytest.raises(ExtensionError, match="summary model") as error:
         summarize_text("Page contents.")
+    assert "OPENAI_MODEL" in str(error.value)
+    assert "sphinx_llm_options" not in str(error.value)
+
+    with pytest.raises(ExtensionError, match="summary model") as error:
+        summarize_text("Page contents.", use_environment_defaults=False)
+    assert "OPENAI_MODEL" not in str(error.value)
 
 
 def test_summarize_text_uses_environment_configuration(openai_response, monkeypatch):

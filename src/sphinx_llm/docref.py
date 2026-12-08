@@ -654,8 +654,6 @@ def setup(app: Sphinx) -> dict[str, Any]:
     app.add_node(DocrefNode)
     app.add_directive("docref", Docref)
 
-    # Keep the old dictionary registered for legacy configuration compatibility.
-    app.add_config_value("sphinx_llm_options", {}, "env")
     app.add_config_value(
         "llms_txt_docref_style_title_prefix", DEFAULT_TITLE_PREFIX, "env"
     )
