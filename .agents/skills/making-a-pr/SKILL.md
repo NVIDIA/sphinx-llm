@@ -43,6 +43,11 @@ bullet list of changes. Replace all placeholders and omit inapplicable
 sections. Retain documentation examples for functionality changes and
 screenshots for visual changes, or explicitly explain the outstanding blocker.
 
+Link each issue the PR resolves with `Closes #<number>`. When the fix takes a
+different approach from the issue's expected behavior, say so in the opening
+description and explain why, so reviewers and linked-issue checks judge the PR
+against the chosen approach.
+
 Record checks actually run and their results. If using `gh`, write the body to
 a temporary file and pass it with `--body-file` to preserve Markdown formatting.
 After creating or updating the PR, inspect the published body and check that
@@ -50,7 +55,8 @@ links and images work. Update preview evidence after further changes when it
 no longer represents the PR.
 
 **Done when:** the published PR follows the requested format, its evidence
-matches the current changes, and any unavailable evidence is clearly marked.
+matches the current changes, any unavailable evidence is clearly marked, and
+any departure from a linked issue's expected behavior is explained.
 
 ## PR body template
 
