@@ -114,10 +114,10 @@ def summarize_text(
     if use_environment_defaults:
         model = model or os.environ.get(DEFAULT_MODEL_ENV, "")
     if not isinstance(model, str) or not model.strip():
-        raise ExtensionError(
-            "No summary model is configured. Set 'model' in sphinx_llm_options "
-            f"or set {DEFAULT_MODEL_ENV}."
-        )
+        message = "No summary model is configured; pass a model"
+        if use_environment_defaults:
+            message += f" or set {DEFAULT_MODEL_ENV}"
+        raise ExtensionError(message)
 
     try:
         from openai import OpenAI
