@@ -237,7 +237,14 @@ def test_markdown_generator_setup(markdown_app):
 
     generator.setup()
 
-    app.connect.assert_called_once_with("builder-inited", generator.build_llms_txt)
+    assert app.connect.call_args_list == [
+        call(
+            "config-inited",
+            generator._snapshot_env_config,
+            priority=sphinx_llm.txt.CONFIG_SNAPSHOT_PRIORITY,
+        ),
+        call("builder-inited", generator.build_llms_txt),
+    ]
 
 
 def test_combine_builds_with_exception(markdown_app):
@@ -430,6 +437,56 @@ def test_disabled_doctree_reuse_isolates_builder_specific_content(
         path.name: path.read_bytes() for path in doctree_dir.iterdir() if path.is_file()
     }
     assert not (output_dir / "_markdown_build").exists()
+
+
+@pytest.mark.parametrize("builder", ["html", "dirhtml"])
+@pytest.mark.parametrize("value", ["hide", 70])
+def test_sequential_markdown_build_reuses_doctrees_after_html_only_config_change(
+    tmp_path, builder, value, make_sphinx_project, make_sphinx_app
+):
+    """Config an HTML theme changes after conf.py must not force a full re-read.
+
+    Themes such as nvidia-sphinx-theme set env-rebuild options at
+    ``builder-inited`` and are only loaded by HTML builders. Without carrying
+    those values over, Sphinx discards the shared cache and the Markdown
+    sub-build reads (and executes notebooks in) every document again.
+    """
+    reads = tmp_path / "reads.log"
+    source_dir = make_sphinx_project(
+        config=(
+            'extensions = ["sphinx_llm.txt"]\n'
+            'root_doc = "index"\n'
+            "def set_html_only_value(app):\n"
+            '    if app.builder.format == "html":\n'
+            f"        app.config.probe_html_only = {value!r}\n"
+            "def record_read(app, docname, source):\n"
+            '    build = "markdown" if app.tags.has("sphinx_llm_markdown") else "html"\n'
+            f"    with open({str(reads)!r}, 'a') as f:\n"
+            "        f.write(f'{build} {docname}\\n')\n"
+            "def setup(app):\n"
+            '    app.add_config_value("probe_html_only", None, "env")\n'
+            '    app.connect("builder-inited", set_html_only_value)\n'
+            '    app.connect("source-read", record_read)\n'
+        ),
+        documents={"index.rst": "Index\n=====\n", "page.rst": "Page\n====\n"},
+    )
+    output_dir = tmp_path / "output"
+    app = make_sphinx_app(
+        srcdir=str(source_dir),
+        outdir=str(output_dir),
+        doctreedir=str(tmp_path / "doctrees"),
+        buildername=builder,
+        confoverrides={"llms_txt_build_parallel": False},
+        freshenv=True,
+    )
+    app.build()
+
+    assert app.statuscode == 0
+    assert (output_dir / "index.html.md").exists()
+    assert sorted(reads.read_text(encoding="utf-8").splitlines()) == [
+        "html index",
+        "html page",
+    ]
 
 
 @pytest.mark.parametrize("parallel", [True, False])

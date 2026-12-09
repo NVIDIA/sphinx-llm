@@ -9,10 +9,12 @@ of all documents using the sphinx_markdown_builder.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import html
 import json
 import os
+import pickle
 import posixpath
 import re
 import shutil
@@ -57,6 +59,12 @@ logger = logging.getLogger(__name__)
 
 EXTRA_BODY_CONFIG = "llms_txt_summary_extra_body"
 EXTRA_BODY_ENV = "SPHINX_LLM_SUMMARY_EXTRA_BODY"
+# Path to the env-rebuild config values the primary build changed after
+# conf.py was loaded, for a Markdown sub-build that reuses its doctrees.
+PRIMARY_CONFIG_ENV = "SPHINX_LLM_PRIMARY_CONFIG"
+PRIMARY_CONFIG_FILENAME = "_primary_config.pickle"
+# Run after conf.py and other extensions' config-inited handlers.
+CONFIG_SNAPSHOT_PRIORITY = 900
 LINK_TOKEN_PATTERN = re.compile(rf"{re.escape(LINK_TOKEN_PREFIX)}[0-9a-f]{{32}}")
 UNKNOWN_NODE_WARNING_PATTERN = re.compile(
     r"^(?:(?P<source>.+?):(?:(?P<line>[0-9]+):|:)\s+)?WARNING:\s+"
@@ -379,6 +387,8 @@ class MarkdownGenerator:
         self.md_build_process = None
         self.md_build_logfile = None
         self.parallel = None
+        self._config_after_init: dict[str, Any] = {}
+        self._primary_config_path: Path | None = None
         self._summary_cache: dict[str, dict[str, str]] | None = None
         self._loaded_summary_cache_path: Path | None = None
         self._generated_llms_full_path: Path | None = None
@@ -388,7 +398,60 @@ class MarkdownGenerator:
 
     def setup(self):
         """Set up the extension."""
+        self.app.connect(
+            "config-inited",
+            self._snapshot_env_config,
+            priority=CONFIG_SNAPSHOT_PRIORITY,
+        )
         self.app.connect("builder-inited", self.build_llms_txt)
+
+    def _snapshot_env_config(self, app: Sphinx, config) -> None:
+        """Record env-rebuild config values as loaded from conf.py."""
+        self._config_after_init = {}
+        for name, value in _env_config_values(config).items():
+            try:
+                self._config_after_init[name] = copy.deepcopy(value)
+            except Exception:
+                continue
+
+    def _changed_env_config(self) -> dict[str, Any]:
+        """Return picklable env-rebuild values changed since conf.py was loaded.
+
+        HTML themes and other builder-specific extensions may set env-rebuild
+        options at ``builder-inited`` (for example nvidia-sphinx-theme sets
+        ``toc_object_entries_show_parents``). The Markdown sub-build reloads
+        conf.py without them, so Sphinx would see changed configuration and
+        discard the shared doctree cache.
+        """
+        changed = {}
+        for name, value in _env_config_values(self.app.config).items():
+            if name == "extensions":
+                continue
+            if name in self._config_after_init:
+                try:
+                    if self._config_after_init[name] == value:
+                        continue
+                except Exception:
+                    pass
+            try:
+                pickle.dumps(value)
+            except Exception:
+                continue
+            changed[name] = value
+        return changed
+
+    def _write_primary_config(self) -> Path | None:
+        """Write changed env-rebuild values for a doctree-sharing sub-build."""
+        changed = self._changed_env_config()
+        if not changed:
+            return None
+        logger.info(
+            "Passing config changed after conf.py to the markdown build so it "
+            f"can reuse doctrees: {', '.join(sorted(changed))}"
+        )
+        path = self.md_build_dir / PRIMARY_CONFIG_FILENAME
+        path.write_bytes(pickle.dumps(changed))
+        return path
 
     def add_discovery_metadata(
         self,
@@ -664,11 +727,19 @@ class MarkdownGenerator:
             # Sequential builds can reuse the primary doctrees unless disabled
             # for builder-specific read transforms. Parallel builds must always
             # use Sphinx's default cache under the temporary Markdown output.
+            self._primary_config_path = None
             if not self.parallel and getattr(
                 self.app.config, "llms_txt_reuse_doctrees", True
             ):
                 sphinx_build_cmd.append("-d")
                 sphinx_build_cmd.append(str(self.app.doctreedir))
+                try:
+                    self._primary_config_path = self._write_primary_config()
+                except Exception as exc:
+                    # The sub-build still works; it may just re-read sources.
+                    logger.warning(
+                        f"Could not pass primary build config to the markdown build: {exc}"
+                    )
 
             logger.info(
                 f"Spawning additional sphinx subprocess to build markdown files for llms.txt: {' '.join(sphinx_build_cmd)}"
@@ -1177,6 +1248,9 @@ class MarkdownGenerator:
         up and prunes cached summaries keyed on the request body.
         """
         environment = os.environ.copy()
+        environment.pop(PRIMARY_CONFIG_ENV, None)
+        if self._primary_config_path is not None:
+            environment[PRIMARY_CONFIG_ENV] = str(self._primary_config_path)
         try:
             extra_body = self._get_summary_extra_body()
         except ExtensionError:
@@ -1540,12 +1614,42 @@ class MarkdownGenerator:
                 return "Page content"
 
 
+def _env_config_values(config) -> dict[str, Any]:
+    """Return the current values of config options that invalidate doctrees."""
+    return {item.name: item.value for item in config.filter("env")}
+
+
+def _apply_primary_config(app: Sphinx, config) -> None:
+    """Restore env-rebuild values the primary build set after loading conf.py.
+
+    Sphinx compares these against the pickled environment before any
+    ``builder-inited`` handler runs, so they must be applied at
+    ``config-inited`` for the Markdown sub-build to reuse the primary doctrees.
+    """
+    path = os.environ.get(PRIMARY_CONFIG_ENV)
+    if not path:
+        return
+    try:
+        values = pickle.loads(Path(path).read_bytes())
+    except Exception as exc:
+        logger.warning(f"Could not load primary build config from {path}: {exc}")
+        return
+    for name, value in values.items():
+        if name in config:
+            setattr(config, name, value)
+
+
 def setup(app: Sphinx) -> dict[str, Any]:
     """Set up the Sphinx extension."""
     app.setup_extension("sphinx_llm.summary")
     if app.tags.has("sphinx_llm_markdown"):
         app.setup_extension("sphinx_markdown_builder")
         app.add_builder(SphinxLlmMarkdownBuilder)
+        app.connect(
+            "config-inited",
+            _apply_primary_config,
+            priority=CONFIG_SNAPSHOT_PRIORITY,
+        )
     app.add_config_value("llms_txt_enabled", True, "")
     app.add_config_value("llms_txt_description", "", "env")
     app.add_config_value("llms_txt_details", "", "env")
