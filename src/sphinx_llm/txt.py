@@ -13,8 +13,8 @@ import copy
 import hashlib
 import html
 import json
+import math
 import os
-import pickle
 import posixpath
 import re
 import shutil
@@ -62,7 +62,8 @@ EXTRA_BODY_ENV = "SPHINX_LLM_SUMMARY_EXTRA_BODY"
 # Path to the env-rebuild config values the primary build changed after
 # conf.py was loaded, for a Markdown sub-build that reuses its doctrees.
 PRIMARY_CONFIG_ENV = "SPHINX_LLM_PRIMARY_CONFIG"
-PRIMARY_CONFIG_FILENAME = "_primary_config.pickle"
+PRIMARY_CONFIG_FILENAME = "_primary_config.json"
+PRIMARY_CONFIG_TYPE_KEY = "__sphinx_llm_type__"
 # Run after conf.py and other extensions' config-inited handlers.
 CONFIG_SNAPSHOT_PRIORITY = 900
 LINK_TOKEN_PATTERN = re.compile(rf"{re.escape(LINK_TOKEN_PREFIX)}[0-9a-f]{{32}}")
@@ -415,13 +416,15 @@ class MarkdownGenerator:
                 continue
 
     def _changed_env_config(self) -> dict[str, Any]:
-        """Return picklable env-rebuild values changed since conf.py was loaded.
+        """Return serializable env-rebuild values changed since conf.py was loaded.
 
         HTML themes and other builder-specific extensions may set env-rebuild
         options at ``builder-inited`` (for example nvidia-sphinx-theme sets
         ``toc_object_entries_show_parents``). The Markdown sub-build reloads
         conf.py without them, so Sphinx would see changed configuration and
-        discard the shared doctree cache.
+        discard the shared doctree cache. Diffing against ``config-inited``
+        preserves options that ``conf.py`` deliberately computes differently
+        when the ``sphinx_llm_markdown`` tag is set.
         """
         changed = {}
         for name, value in _env_config_values(self.app.config).items():
@@ -434,8 +437,8 @@ class MarkdownGenerator:
                 except Exception:
                     pass
             try:
-                pickle.dumps(value)
-            except Exception:
+                _encode_primary_config_value(value)
+            except TypeError:
                 continue
             changed[name] = value
         return changed
@@ -447,10 +450,11 @@ class MarkdownGenerator:
             return None
         logger.info(
             "Passing config changed after conf.py to the markdown build so it "
-            f"can reuse doctrees: {', '.join(sorted(changed))}"
+            "can reuse doctrees: %s",
+            ", ".join(sorted(changed)),
         )
         path = self.md_build_dir / PRIMARY_CONFIG_FILENAME
-        path.write_bytes(pickle.dumps(changed))
+        path.write_text(_dump_primary_config(changed), encoding="utf-8")
         return path
 
     def add_discovery_metadata(
@@ -1619,6 +1623,107 @@ def _env_config_values(config) -> dict[str, Any]:
     return {item.name: item.value for item in config.filter("env")}
 
 
+def _encode_primary_config_value(value: Any) -> Any:
+    """Encode a Sphinx config value into a JSON-serializable structure."""
+    if value is None or type(value) in (bool, int, str):
+        return value
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise TypeError(f"Non-finite float is not JSON-serializable: {value!r}")
+        return value
+    if isinstance(value, Path):
+        return {PRIMARY_CONFIG_TYPE_KEY: "path", "value": str(value)}
+    if type(value) is list:
+        return [_encode_primary_config_value(item) for item in value]
+    if type(value) is tuple:
+        return {
+            PRIMARY_CONFIG_TYPE_KEY: "tuple",
+            "value": [_encode_primary_config_value(item) for item in value],
+        }
+    if type(value) is set:
+        return {
+            PRIMARY_CONFIG_TYPE_KEY: "set",
+            "value": [_encode_primary_config_value(item) for item in value],
+        }
+    if type(value) is frozenset:
+        return {
+            PRIMARY_CONFIG_TYPE_KEY: "frozenset",
+            "value": [_encode_primary_config_value(item) for item in value],
+        }
+    if type(value) is dict:
+        if all(type(k) is str for k in value) and PRIMARY_CONFIG_TYPE_KEY not in value:
+            return {k: _encode_primary_config_value(v) for k, v in value.items()}
+        return {
+            PRIMARY_CONFIG_TYPE_KEY: "dict",
+            "items": [
+                [_encode_primary_config_value(k), _encode_primary_config_value(v)]
+                for k, v in value.items()
+            ],
+        }
+    raise TypeError(f"Unsupported primary config value type: {type(value).__name__}")
+
+
+def _decode_primary_config_value(value: Any) -> Any:
+    """Decode a JSON value produced by ``_encode_primary_config_value``."""
+    if isinstance(value, list):
+        return [_decode_primary_config_value(item) for item in value]
+    if isinstance(value, dict):
+        if PRIMARY_CONFIG_TYPE_KEY in value:
+            kind = value[PRIMARY_CONFIG_TYPE_KEY]
+            if kind == "path":
+                if not isinstance(value.get("value"), str):
+                    raise ValueError("Invalid encoded path value")
+                return Path(value["value"])
+            if kind == "tuple":
+                if not isinstance(value.get("value"), list):
+                    raise ValueError("Invalid encoded tuple value")
+                return tuple(_decode_primary_config_value(v) for v in value["value"])
+            if kind == "set":
+                if not isinstance(value.get("value"), list):
+                    raise ValueError("Invalid encoded set value")
+                return {_decode_primary_config_value(v) for v in value["value"]}
+            if kind == "frozenset":
+                if not isinstance(value.get("value"), list):
+                    raise ValueError("Invalid encoded frozenset value")
+                return frozenset(
+                    _decode_primary_config_value(v) for v in value["value"]
+                )
+            if kind == "dict":
+                items = value.get("items")
+                if not isinstance(items, list):
+                    raise ValueError("Invalid encoded dict value")
+                decoded = {}
+                for entry in items:
+                    if not isinstance(entry, list) or len(entry) != 2:
+                        raise ValueError("Invalid encoded dict item")
+                    k, v = entry
+                    decoded[_decode_primary_config_value(k)] = (
+                        _decode_primary_config_value(v)
+                    )
+                return decoded
+            raise ValueError(f"Unknown encoded primary config type: {kind!r}")
+        return {k: _decode_primary_config_value(v) for k, v in value.items()}
+    return value
+
+
+def _dump_primary_config(values: Mapping[str, Any]) -> str:
+    """Serialize changed primary config values as JSON."""
+    encoded = {
+        name: _encode_primary_config_value(value) for name, value in values.items()
+    }
+    return json.dumps(encoded, allow_nan=False)
+
+
+def _load_primary_config(raw: str) -> dict[str, Any]:
+    """Deserialize changed primary config values from JSON."""
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise ValueError("Primary config payload must be a JSON object")
+    return {
+        name: _decode_primary_config_value(value) for name, value in payload.items()
+    }
+
+
 def _apply_primary_config(app: Sphinx, config) -> None:
     """Restore env-rebuild values the primary build set after loading conf.py.
 
@@ -1630,9 +1735,9 @@ def _apply_primary_config(app: Sphinx, config) -> None:
     if not path:
         return
     try:
-        values = pickle.loads(Path(path).read_bytes())
+        values = _load_primary_config(Path(path).read_text(encoding="utf-8"))
     except Exception as exc:
-        logger.warning(f"Could not load primary build config from {path}: {exc}")
+        logger.warning("Could not load primary build config from %s: %s", path, exc)
         return
     for name, value in values.items():
         if name in config:
