@@ -514,27 +514,14 @@ def test_sequential_markdown_build_reuses_doctrees_after_html_only_config_change
 
 @pytest.mark.parametrize("parallel", [True, False])
 @pytest.mark.parametrize("reuse", [None, True, False])
-def test_markdown_doctree_cache_selection(tmp_path, monkeypatch, parallel, reuse):
+def test_markdown_doctree_cache_selection(
+    tmp_path, monkeypatch, make_subbuild_generator, parallel, reuse
+):
     """Only sequential builds with reuse enabled share the primary cache."""
     monkeypatch.setenv(sphinx_llm.txt.PRIMARY_CONFIG_ENV, "/stale/primary.json")
-    config = SimpleNamespace(
-        overrides={},
-        extensions=["sphinx_llm.txt"],
-        filter=lambda rebuild: [],
+    generator = make_subbuild_generator(
+        parallel=parallel, reuse=reuse, md_build_dir=tmp_path / "markdown"
     )
-    if reuse is not None:
-        config.llms_txt_reuse_doctrees = reuse
-    app = SimpleNamespace(
-        config=config,
-        confdir=tmp_path,
-        srcdir=tmp_path,
-        doctreedir=tmp_path / "doctrees",
-        builder=SimpleNamespace(name="html", format="html"),
-        tags=(),
-    )
-    generator = MarkdownGenerator(app)
-    generator.md_build_dir = tmp_path / "markdown"
-    generator.parallel = parallel
     with (tmp_path / "markdown.log").open("w") as logfile:
         with (
             patch("sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile),
@@ -547,13 +534,15 @@ def test_markdown_doctree_cache_selection(tmp_path, monkeypatch, parallel, reuse
     env = popen.call_args.kwargs["env"]
     assert sphinx_llm.txt.PRIMARY_CONFIG_ENV not in env
     if not parallel and reuse is not False:
-        assert command[command.index("-d") + 1] == str(app.doctreedir)
+        assert command[command.index("-d") + 1] == str(generator.app.doctreedir)
     else:
         # Without -d, Sphinx puts doctrees under the Markdown output directory.
         assert "-d" not in command
 
 
-def test_primary_config_env_passed_only_when_reusing_doctrees(tmp_path, monkeypatch):
+def test_primary_config_env_passed_only_when_reusing_doctrees(
+    tmp_path, monkeypatch, make_subbuild_generator
+):
     """Changed env config is passed via env only for sequential doctree-reusing builds."""
     monkeypatch.setenv(
         sphinx_llm.config_tools.PRIMARY_CONFIG_ENV, "/stale/primary.json"
@@ -561,27 +550,13 @@ def test_primary_config_env_passed_only_when_reusing_doctrees(tmp_path, monkeypa
 
     def run_build(*, parallel: bool, reuse: bool):
         values = {"probe": "before"}
-
-        class FakeConfig:
-            overrides = {}
-            extensions = ["sphinx_llm.txt"]
-            llms_txt_reuse_doctrees = reuse
-
-            def filter(self, rebuild):
-                return [SimpleNamespace(name=k, value=v) for k, v in values.items()]
-
-        app = SimpleNamespace(
-            config=FakeConfig(),
-            confdir=tmp_path,
-            srcdir=tmp_path,
-            doctreedir=tmp_path / "doctrees",
-            builder=SimpleNamespace(name="html", format="html"),
-            tags=(),
+        generator = make_subbuild_generator(
+            parallel=parallel,
+            reuse=reuse,
+            env_values=values,
+            md_build_dir=tmp_path / f"md_{parallel}_{reuse}",
         )
-        generator = MarkdownGenerator(app)
-        generator.md_build_dir = tmp_path / f"md_{parallel}_{reuse}"
-        generator.parallel = parallel
-        generator._snapshot_env_config(app, app.config)
+        generator._snapshot_env_config(generator.app, generator.app.config)
         values["probe"] = "after"
 
         with (tmp_path / f"log_{parallel}_{reuse}.log").open("w") as logfile:
@@ -602,7 +577,7 @@ def test_primary_config_env_passed_only_when_reusing_doctrees(tmp_path, monkeypa
         config_path.read_text(encoding="utf-8")
     ) == {
         "probe": sphinx_llm.config_tools.PrimaryConfigChange(
-            value="after", has_baseline=True, baseline="before"
+            value="after", baseline="before"
         )
     }
 
@@ -613,30 +588,13 @@ def test_primary_config_env_passed_only_when_reusing_doctrees(tmp_path, monkeypa
     assert sphinx_llm.config_tools.PRIMARY_CONFIG_ENV not in parallel_env
 
 
-def test_build_markdown_files_cleans_up_staging_dir_when_spawn_fails(tmp_path):
+def test_build_markdown_files_cleans_up_staging_dir_when_spawn_fails(
+    tmp_path, make_subbuild_generator
+):
     """A failed subprocess launch removes the temporary directory and config file."""
     values = {"probe": "before"}
-
-    class FakeConfig:
-        overrides = {}
-        extensions = ["sphinx_llm.txt"]
-        llms_txt_reuse_doctrees = True
-
-        def filter(self, rebuild):
-            return [SimpleNamespace(name=k, value=v) for k, v in values.items()]
-
-    app = SimpleNamespace(
-        config=FakeConfig(),
-        confdir=tmp_path,
-        srcdir=tmp_path,
-        doctreedir=tmp_path / "doctrees",
-        builder=SimpleNamespace(name="html", format="html"),
-        tags=(),
-    )
-    generator = MarkdownGenerator(app)
-    generator.md_build_dir = tmp_path / "_markdown_build"
-    generator.parallel = False
-    generator._snapshot_env_config(app, app.config)
+    generator = make_subbuild_generator(parallel=False, reuse=True, env_values=values)
+    generator._snapshot_env_config(generator.app, generator.app.config)
     values["probe"] = "after"
 
     with (tmp_path / "spawn_fail.log").open("w") as logfile:
@@ -651,6 +609,35 @@ def test_build_markdown_files_cleans_up_staging_dir_when_spawn_fails(tmp_path):
 
     assert generator.md_build_process is None
     assert not generator.md_build_dir.exists()
+
+
+def test_build_markdown_files_still_launches_on_primary_config_write_error_with_werror(
+    tmp_path, make_subbuild_generator
+):
+    """A primary-config write failure warns without aborting launch under fail-fast -W."""
+    generator = make_subbuild_generator(parallel=False, reuse=True)
+    generator.app.warningiserror = True
+
+    with (tmp_path / "werror.log").open("w") as logfile:
+        with (
+            patch("sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile),
+            patch.object(
+                generator,
+                "_write_primary_config",
+                side_effect=OSError("disk full"),
+            ),
+            patch("sphinx_llm.txt.subprocess.Popen") as popen,
+            patch("sphinx_llm.txt.logger.warning") as warning,
+        ):
+            generator.build_markdown_files()
+
+    warning.assert_called_once()
+    popen.assert_called_once()
+    assert (
+        sphinx_llm.config_tools.PRIMARY_CONFIG_ENV not in popen.call_args.kwargs["env"]
+    )
+    if hasattr(sphinx_llm.txt.logging, "skip_warningiserror"):
+        assert generator.app.statuscode == 1
 
 
 def test_sequential_markdown_build_preserves_markdown_specific_prolog(

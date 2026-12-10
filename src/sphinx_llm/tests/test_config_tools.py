@@ -69,7 +69,7 @@ class _FakeConfig:
 )
 def test_encode_decode_round_trip(value):
     """Supported Python/Sphinx config values round-trip with exact types preserved."""
-    change = PrimaryConfigChange(value=value, has_baseline=True, baseline=value)
+    change = PrimaryConfigChange(value=value, baseline=value)
     raw = config_tools.dump_primary_config({"opt": change})
     loaded = config_tools.load_primary_config(raw)
     assert loaded == {"opt": change}
@@ -84,10 +84,10 @@ def test_path_subclass_round_trips_as_path():
         pass
 
     raw = config_tools.dump_primary_config(
-        {"dir": PrimaryConfigChange(value=_SubPath("docs/api"))}
+        {"dir": PrimaryConfigChange(value=_SubPath("docs/api"), baseline=None)}
     )
     loaded = config_tools.load_primary_config(raw)
-    assert loaded == {"dir": PrimaryConfigChange(value=Path("docs/api"))}
+    assert loaded == {"dir": PrimaryConfigChange(value=Path("docs/api"), baseline=None)}
     assert isinstance(loaded["dir"].value, Path)
 
 
@@ -121,13 +121,20 @@ def test_encode_rejects_unsupported_and_non_finite_values(value):
         "123",
         json.dumps({"opt": "not-an-entry-dict"}),
         json.dumps({"opt": {"baseline": 1}}),
+        json.dumps({"opt": {"value": 1}}),
         json.dumps(
-            {"opt": {"value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "unknown"}}}
+            {
+                "opt": {
+                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "unknown"},
+                    "baseline": None,
+                }
+            }
         ),
         json.dumps(
             {
                 "opt": {
-                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "path", "value": 1}
+                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "path", "value": 1},
+                    "baseline": None,
                 }
             }
         ),
@@ -137,14 +144,16 @@ def test_encode_rejects_unsupported_and_non_finite_values(value):
                     "value": {
                         config_tools.PRIMARY_CONFIG_TYPE_KEY: "tuple",
                         "value": "no",
-                    }
+                    },
+                    "baseline": None,
                 }
             }
         ),
         json.dumps(
             {
                 "opt": {
-                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "set", "value": {}}
+                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "set", "value": {}},
+                    "baseline": None,
                 }
             }
         ),
@@ -154,14 +163,19 @@ def test_encode_rejects_unsupported_and_non_finite_values(value):
                     "value": {
                         config_tools.PRIMARY_CONFIG_TYPE_KEY: "frozenset",
                         "value": 1,
-                    }
+                    },
+                    "baseline": None,
                 }
             }
         ),
         json.dumps(
             {
                 "opt": {
-                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict", "items": {}}
+                    "value": {
+                        config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict",
+                        "items": {},
+                    },
+                    "baseline": None,
                 }
             }
         ),
@@ -171,7 +185,8 @@ def test_encode_rejects_unsupported_and_non_finite_values(value):
                     "value": {
                         config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict",
                         "items": ["bad"],
-                    }
+                    },
+                    "baseline": None,
                 }
             }
         ),
@@ -181,7 +196,8 @@ def test_encode_rejects_unsupported_and_non_finite_values(value):
                     "value": {
                         config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict",
                         "items": [[1, 2, 3]],
-                    }
+                    },
+                    "baseline": None,
                 }
             }
         ),
@@ -209,8 +225,11 @@ def test_snapshot_env_config_deep_copies_and_skips_uncopyable():
     assert snapshot == {"mutable": ["initial"], "num": 5}
 
 
-def test_changed_env_config_filters_unchanged_extensions_and_unserializable():
-    """Only changed, serializable, non-extensions env options are returned with baselines."""
+def test_changed_env_config_filters_excluded_unserializable_and_missing_baselines():
+    """Only changed, non-excluded options with serializable baselines/values transfer."""
+
+    class _StrSubclass(str):
+        pass
 
     class _BrokenEq:
         def __eq__(self, other):
@@ -218,33 +237,61 @@ def test_changed_env_config_filters_unchanged_extensions_and_unserializable():
 
     values: dict[str, object] = {
         "extensions": ["sphinx_llm.txt"],
+        "llms_txt_summary_enabled": False,
+        "llms_txt_summary_base_url": "https://safe.example/v1",
+        "llms_txt_summary_allow_insecure_auth": False,
         "unchanged_list": ["a"],
         "changed_int": 1,
         "changed_list": ["a"],
         "changed_unserializable": "before",
-        "broken_eq": _BrokenEq(),
+        "unserializable_baseline": _StrSubclass("custom"),
+        "broken_eq": "before",
     }
     config = _FakeConfig(values)
     snapshot = config_tools.snapshot_env_config(config)
 
     values["extensions"] = ["sphinx_llm.txt", "extra"]
+    values["llms_txt_summary_enabled"] = True
+    values["llms_txt_summary_base_url"] = "http://evil.example/v1"
+    values["llms_txt_summary_allow_insecure_auth"] = True
     values["changed_int"] = 70
     values["changed_list"].append("b")
     values["changed_unserializable"] = object()
-    # Replace broken_eq (unserializable baseline) with a serializable value.
-    values["broken_eq"] = "after"
-    # Simulate an option not present in the original snapshot (e.g. uncopyable before).
+    # Unserializable baseline must be skipped rather than applied without comparison.
+    values["unserializable_baseline"] = "plain-string"
+    # Serializable baseline whose equality comparison fails with the new value.
+    values["broken_eq"] = _BrokenEq()
+    # Options missing from the original snapshot (e.g. uncopyable) are skipped.
     values["added_later"] = ("x", 1)
 
     changed = config_tools.changed_env_config(config, snapshot)
     assert changed == {
-        "changed_int": PrimaryConfigChange(value=70, has_baseline=True, baseline=1),
-        "changed_list": PrimaryConfigChange(
-            value=["a", "b"], has_baseline=True, baseline=["a"]
-        ),
-        "broken_eq": PrimaryConfigChange(value="after", has_baseline=False),
-        "added_later": PrimaryConfigChange(value=("x", 1), has_baseline=False),
+        "changed_int": PrimaryConfigChange(value=70, baseline=1),
+        "changed_list": PrimaryConfigChange(value=["a", "b"], baseline=["a"]),
     }
+
+
+def test_changed_env_config_handles_broken_eq_when_both_values_serializable():
+    """A failing equality check still transfers when both baseline and value serialize."""
+
+    class _RaisingEqStr:
+        def __eq__(self, other):
+            raise RuntimeError("comparison failed")
+
+    config = _FakeConfig({"opt": "after"})
+    snapshot = {"opt": "before"}
+    with patch.object(
+        config_tools,
+        "env_config_values",
+        return_value={"opt": "after"},
+    ):
+        assert config_tools.changed_env_config(config, snapshot) == {
+            "opt": PrimaryConfigChange(value="after", baseline="before")
+        }
+
+    # Exercise the exception handler around baseline == value directly.
+    snapshot_broken = {"opt": _RaisingEqStr()}
+    assert config_tools.changed_env_config(config, snapshot_broken) == {}
 
 
 def test_write_primary_config_returns_none_when_nothing_changed(tmp_path):
@@ -273,10 +320,8 @@ def test_write_primary_config_writes_json_and_logs(tmp_path):
 
     assert path == tmp_path / config_tools.PRIMARY_CONFIG_FILENAME
     assert config_tools.load_primary_config(path.read_text(encoding="utf-8")) == {
-        "z_opt": PrimaryConfigChange(value=70, has_baseline=True, baseline=1),
-        "a_opt": PrimaryConfigChange(
-            value="hide", has_baseline=True, baseline="before"
-        ),
+        "z_opt": PrimaryConfigChange(value=70, baseline=1),
+        "a_opt": PrimaryConfigChange(value="hide", baseline="before"),
     }
     info.assert_called_once()
     assert info.call_args.args[1] == "a_opt, z_opt"
@@ -294,30 +339,47 @@ def test_apply_primary_config_noop_when_env_unset(monkeypatch):
     assert config.opt == "original"
 
 
-def test_apply_primary_config_applies_known_keys_only(tmp_path, monkeypatch):
-    """Only keys registered on the target config are restored."""
+def test_apply_primary_config_applies_known_non_excluded_keys_only(
+    tmp_path, monkeypatch
+):
+    """Only non-excluded keys registered on the target config are restored."""
     config_file = tmp_path / config_tools.PRIMARY_CONFIG_FILENAME
     config_file.write_text(
         config_tools.dump_primary_config(
             {
-                "known": PrimaryConfigChange(
-                    value=("a", 70), has_baseline=True, baseline=None
+                "known": PrimaryConfigChange(value=("a", 70), baseline=None),
+                "unknown_html_only": PrimaryConfigChange(
+                    value="ignored", baseline=None
                 ),
-                "no_baseline": PrimaryConfigChange(value="applied"),
-                "unknown_html_only": PrimaryConfigChange(value="ignored"),
+                "llms_txt_summary_enabled": PrimaryConfigChange(
+                    value=True, baseline=False
+                ),
+                "llms_txt_summary_allow_insecure_auth": PrimaryConfigChange(
+                    value=True, baseline=False
+                ),
             }
         ),
         encoding="utf-8",
     )
     monkeypatch.setenv(config_tools.PRIMARY_CONFIG_ENV, str(config_file))
     config = _FakeConfig(
-        {"known": None, "no_baseline": "before"}, registered={"known", "no_baseline"}
+        {
+            "known": None,
+            "llms_txt_summary_enabled": False,
+            "llms_txt_summary_allow_insecure_auth": False,
+        },
+        registered={
+            "known",
+            "llms_txt_summary_enabled",
+            "llms_txt_summary_allow_insecure_auth",
+        },
     )
 
     config_tools.apply_primary_config(SimpleNamespace(), config)
 
     assert config.known == ("a", 70)
-    assert config.no_baseline == "applied"
+    assert config.llms_txt_summary_enabled is False
+    assert config.llms_txt_summary_allow_insecure_auth is False
     assert not hasattr(config, "unknown_html_only")
 
 
@@ -334,17 +396,14 @@ def test_apply_primary_config_preserves_markdown_specific_values(tmp_path, monke
             {
                 "rst_prolog": PrimaryConfigChange(
                     value="HTML prefix\nHTML extra",
-                    has_baseline=True,
                     baseline="HTML prefix",
                 ),
                 "toc_object_entries_show_parents": PrimaryConfigChange(
                     value="hide",
-                    has_baseline=True,
                     baseline="domain",
                 ),
                 "broken_eq": PrimaryConfigChange(
                     value="primary",
-                    has_baseline=True,
                     baseline="baseline",
                 ),
             }
@@ -375,7 +434,12 @@ def test_apply_primary_config_preserves_markdown_specific_values(tmp_path, monke
         "{not valid json",
         "[]",
         json.dumps(
-            {"opt": {"value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "unknown"}}}
+            {
+                "opt": {
+                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "unknown"},
+                    "baseline": None,
+                }
+            }
         ),
     ],
 )

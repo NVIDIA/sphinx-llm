@@ -702,9 +702,22 @@ class MarkdownGenerator:
                     self._primary_config_path = self._write_primary_config()
                 except Exception as exc:
                     # The sub-build still works; it may just re-read sources.
-                    logger.warning(
-                        f"Could not pass primary build config to the markdown build: {exc}"
+                    # Under fail-fast warningiserror (Sphinx 5-7), emitting a
+                    # warning directly would abort before launching the sub-build.
+                    skip_warningiserror = getattr(logging, "skip_warningiserror", None)
+                    warningiserror = getattr(self.app, "warningiserror", False)
+                    warning_context = (
+                        skip_warningiserror()
+                        if skip_warningiserror and warningiserror
+                        else nullcontext()
                     )
+                    with warning_context:
+                        logger.warning(
+                            "Could not pass primary build config to the markdown build: %s",
+                            exc,
+                        )
+                    if skip_warningiserror and warningiserror:
+                        self.app.statuscode = 1
 
             logger.info(
                 f"Spawning additional sphinx subprocess to build markdown files for llms.txt: {' '.join(sphinx_build_cmd)}"

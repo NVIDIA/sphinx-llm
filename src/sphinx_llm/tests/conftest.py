@@ -30,6 +30,7 @@ from unittest.mock import MagicMock
 import pytest
 from sphinx.application import Sphinx
 from sphinx.config import Config
+from sphinx.util.tags import Tags
 
 from sphinx_llm.txt import MarkdownGenerator
 
@@ -64,10 +65,12 @@ def _restore_mutable_sphinx_config_defaults() -> None:
         fresh = copy.deepcopy(initial)
         if isinstance(opt, tuple):
             Config.config_values[name] = (fresh, *opt[1:])
-        else:
+        elif hasattr(opt, "description"):
             Config.config_values[name] = type(opt)(
                 fresh, opt.rebuild, opt.valid_types, opt.description
             )
+        else:
+            Config.config_values[name] = type(opt)(fresh, opt.rebuild, opt.valid_types)
 
 
 @pytest.fixture(scope="module")
@@ -183,13 +186,49 @@ def make_markdown_generator(tmp_path):
             else SimpleNamespace(
                 get_doctree=lambda _: SimpleNamespace(traverse=lambda _: [])
             ),
-            builder=SimpleNamespace(name=builder),
+            builder=SimpleNamespace(name=builder, format="html"),
             outdir=root,
+            srcdir=root,
             doctreedir=root / "doctrees",
             confdir=root,
+            tags=Tags(),
+            warningiserror=False,
+            statuscode=0,
             connect=MagicMock(),
         )
         return MarkdownGenerator(app)
+
+    return make
+
+
+@pytest.fixture
+def make_subbuild_generator(make_markdown_generator, tmp_path):
+    """Construct a MarkdownGenerator ready for ``build_markdown_files()`` unit tests."""
+
+    def make(
+        *,
+        parallel: bool = False,
+        reuse: bool | None = True,
+        env_values: dict[str, object] | None = None,
+        overrides: dict[str, object] | None = None,
+        md_build_dir: Path | None = None,
+    ):
+        values = {} if env_values is None else env_values
+        config = SimpleNamespace(
+            overrides={} if overrides is None else dict(overrides),
+            extensions=["sphinx_llm.txt"],
+            filter=lambda rebuild: [
+                SimpleNamespace(name=k, value=v) for k, v in values.items()
+            ],
+        )
+        if reuse is not None:
+            config.llms_txt_reuse_doctrees = reuse
+        generator = make_markdown_generator(root=tmp_path, config=config)
+        generator.md_build_dir = (
+            md_build_dir if md_build_dir is not None else tmp_path / "_markdown_build"
+        )
+        generator.parallel = parallel
+        return generator
 
     return make
 
