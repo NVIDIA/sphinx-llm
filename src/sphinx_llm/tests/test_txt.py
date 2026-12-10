@@ -600,13 +600,99 @@ def test_primary_config_env_passed_only_when_reusing_doctrees(tmp_path, monkeypa
     assert config_path.is_file()
     assert sphinx_llm.config_tools.load_primary_config(
         config_path.read_text(encoding="utf-8")
-    ) == {"probe": "after"}
+    ) == {
+        "probe": sphinx_llm.config_tools.PrimaryConfigChange(
+            value="after", has_baseline=True, baseline="before"
+        )
+    }
 
     no_reuse_env = run_build(parallel=False, reuse=False)
     assert sphinx_llm.config_tools.PRIMARY_CONFIG_ENV not in no_reuse_env
 
     parallel_env = run_build(parallel=True, reuse=True)
     assert sphinx_llm.config_tools.PRIMARY_CONFIG_ENV not in parallel_env
+
+
+def test_build_markdown_files_cleans_up_staging_dir_when_spawn_fails(tmp_path):
+    """A failed subprocess launch removes the temporary directory and config file."""
+    values = {"probe": "before"}
+
+    class FakeConfig:
+        overrides = {}
+        extensions = ["sphinx_llm.txt"]
+        llms_txt_reuse_doctrees = True
+
+        def filter(self, rebuild):
+            return [SimpleNamespace(name=k, value=v) for k, v in values.items()]
+
+    app = SimpleNamespace(
+        config=FakeConfig(),
+        confdir=tmp_path,
+        srcdir=tmp_path,
+        doctreedir=tmp_path / "doctrees",
+        builder=SimpleNamespace(name="html", format="html"),
+        tags=(),
+    )
+    generator = MarkdownGenerator(app)
+    generator.md_build_dir = tmp_path / "_markdown_build"
+    generator.parallel = False
+    generator._snapshot_env_config(app, app.config)
+    values["probe"] = "after"
+
+    with (tmp_path / "spawn_fail.log").open("w") as logfile:
+        with (
+            patch("sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile),
+            patch(
+                "sphinx_llm.txt.subprocess.Popen",
+                side_effect=OSError("spawn failed"),
+            ),
+        ):
+            generator.build_markdown_files()
+
+    assert generator.md_build_process is None
+    assert not generator.md_build_dir.exists()
+
+
+def test_sequential_markdown_build_preserves_markdown_specific_prolog(
+    tmp_path, make_sphinx_project, make_sphinx_app
+):
+    """A Markdown-specific conf.py value is preserved even if HTML also mutates it."""
+    source_dir = make_sphinx_project(
+        config=(
+            'extensions = ["sphinx_llm.txt"]\n'
+            'root_doc = "index"\n'
+            'if tags.has("sphinx_llm_markdown"):\n'
+            '    rst_prolog = ".. |audience| replace:: AGENT_VALUE"\n'
+            "else:\n"
+            '    rst_prolog = ".. |audience| replace:: HUMAN_VALUE"\n'
+            "def append_html_prolog(app):\n"
+            '    if app.builder.format == "html":\n'
+            '        app.config.rst_prolog += "\\n"\n'
+            "def setup(app):\n"
+            '    app.connect("builder-inited", append_html_prolog)\n'
+        ),
+        documents={"index.rst": "Index\n=====\n\nAudience: |audience|\n"},
+    )
+    past = time.time() - 2
+    for source_file in source_dir.rglob("*"):
+        if source_file.is_file():
+            os.utime(source_file, (past, past))
+    output_dir = tmp_path / "output"
+    app = make_sphinx_app(
+        srcdir=str(source_dir),
+        outdir=str(output_dir),
+        doctreedir=str(tmp_path / "doctrees"),
+        buildername="html",
+        confoverrides={"llms_txt_build_parallel": False},
+        freshenv=True,
+    )
+    app.build()
+
+    assert app.statuscode == 0
+    assert "HUMAN_VALUE" in (output_dir / "index.html").read_text(encoding="utf-8")
+    markdown = (output_dir / "index.html.md").read_text(encoding="utf-8")
+    assert "AGENT_VALUE" in markdown
+    assert "HUMAN_VALUE" not in markdown
 
 
 def test_rst_files_have_corresponding_output_files(readonly_sphinx_build):

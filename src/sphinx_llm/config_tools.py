@@ -24,6 +24,7 @@ import json
 import math
 import os
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,15 @@ PRIMARY_CONFIG_FILENAME = "_primary_config.json"
 PRIMARY_CONFIG_TYPE_KEY = "__sphinx_llm_type__"
 # Run after conf.py and other extensions' config-inited handlers.
 CONFIG_SNAPSHOT_PRIORITY = 900
+
+
+@dataclass(frozen=True)
+class PrimaryConfigChange:
+    """A changed primary-build config option and its optional ``config-inited`` baseline."""
+
+    value: Any
+    has_baseline: bool = False
+    baseline: Any = None
 
 
 def env_config_values(config: Any) -> dict[str, Any]:
@@ -146,44 +156,75 @@ def decode_config_value(value: Any) -> Any:
     return value
 
 
-def dump_primary_config(values: Mapping[str, Any]) -> str:
-    """Serialize changed primary config values as JSON."""
-    encoded = {name: encode_config_value(value) for name, value in values.items()}
+def dump_primary_config(changes: Mapping[str, PrimaryConfigChange]) -> str:
+    """Serialize changed primary config entries as JSON."""
+    encoded: dict[str, dict[str, Any]] = {}
+    for name, change in changes.items():
+        entry: dict[str, Any] = {"value": encode_config_value(change.value)}
+        if change.has_baseline:
+            entry["baseline"] = encode_config_value(change.baseline)
+        encoded[name] = entry
     return json.dumps(encoded, allow_nan=False)
 
 
-def load_primary_config(raw: str) -> dict[str, Any]:
-    """Deserialize changed primary config values from JSON."""
+def load_primary_config(raw: str) -> dict[str, PrimaryConfigChange]:
+    """Deserialize changed primary config entries from JSON."""
     payload = json.loads(raw)
     if not isinstance(payload, dict):
         raise ValueError("Primary config payload must be a JSON object")
-    return {name: decode_config_value(value) for name, value in payload.items()}
+    changes: dict[str, PrimaryConfigChange] = {}
+    for name, entry in payload.items():
+        if not isinstance(entry, dict) or "value" not in entry:
+            raise ValueError(f"Invalid primary config entry for {name!r}")
+        has_baseline = "baseline" in entry
+        changes[name] = PrimaryConfigChange(
+            value=decode_config_value(entry["value"]),
+            has_baseline=has_baseline,
+            baseline=decode_config_value(entry["baseline"]) if has_baseline else None,
+        )
+    return changes
 
 
-def changed_env_config(config: Any, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+def changed_env_config(
+    config: Any, snapshot: Mapping[str, Any]
+) -> dict[str, PrimaryConfigChange]:
     """Return serializable ``env``-rebuild values changed since ``snapshot``.
 
     HTML themes and other builder-specific extensions may set ``env``-rebuild
     options at ``builder-inited`` (for example ``nvidia-sphinx-theme`` sets
-    ``toc_object_entries_show_parents``). Diffing against the ``config-inited``
-    snapshot preserves options that ``conf.py`` deliberately computes
-    differently when the ``sphinx_llm_markdown`` tag is set.
+    ``toc_object_entries_show_parents``). Recording the ``config-inited``
+    baseline alongside each changed value lets the sub-build preserve options
+    that ``conf.py`` deliberately sets differently when the
+    ``sphinx_llm_markdown`` tag is active.
     """
-    changed: dict[str, Any] = {}
+    changed: dict[str, PrimaryConfigChange] = {}
     for name, value in env_config_values(config).items():
         if name == "extensions":
             continue
+        has_baseline = False
+        baseline: Any = None
         if name in snapshot:
             try:
                 if snapshot[name] == value:
                     continue
             except Exception:
                 pass
+            try:
+                encode_config_value(snapshot[name])
+            except TypeError:
+                pass
+            else:
+                has_baseline = True
+                baseline = snapshot[name]
         try:
             encode_config_value(value)
         except TypeError:
             continue
-        changed[name] = value
+        changed[name] = PrimaryConfigChange(
+            value=value,
+            has_baseline=has_baseline,
+            baseline=baseline,
+        )
     return changed
 
 
@@ -210,15 +251,25 @@ def apply_primary_config(app: Sphinx, config: Any) -> None:
     Sphinx compares these against the pickled environment before any
     ``builder-inited`` handler runs, so they must be applied at
     ``config-inited`` for the Markdown sub-build to reuse the primary doctrees.
+    When a primary baseline is recorded, the transferred value is only applied
+    if the sub-build still has that same baseline, preserving values that
+    ``conf.py`` intentionally customized for ``sphinx_llm_markdown``.
     """
     path = os.environ.get(PRIMARY_CONFIG_ENV)
     if not path:
         return
     try:
-        values = load_primary_config(Path(path).read_text(encoding="utf-8"))
+        changes = load_primary_config(Path(path).read_text(encoding="utf-8"))
     except Exception as exc:
         logger.warning("Could not load primary build config from %s: %s", path, exc)
         return
-    for name, value in values.items():
-        if name in config:
-            setattr(config, name, value)
+    for name, change in changes.items():
+        if name not in config:
+            continue
+        if change.has_baseline:
+            try:
+                if getattr(config, name) != change.baseline:
+                    continue
+            except Exception:
+                continue
+        setattr(config, name, change.value)

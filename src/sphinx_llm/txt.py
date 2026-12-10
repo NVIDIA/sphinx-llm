@@ -532,6 +532,8 @@ class MarkdownGenerator:
             logger.warning(
                 "Markdown build process not found, skipping build output combination"
             )
+            if self.md_build_dir and self.md_build_dir.exists():
+                shutil.rmtree(self.md_build_dir)
             return
 
         if self.md_build_process.poll() is None:
@@ -721,8 +723,12 @@ class MarkdownGenerator:
                     )
             except Exception as exc:
                 logger.error(f"Failed to run sphinx-build subprocess: {exc}")
+                if self.md_build_dir and self.md_build_dir.exists():
+                    shutil.rmtree(self.md_build_dir)
         except Exception as e:
             logger.error(f"Failed to generate markdown files: {e}")
+            if self.md_build_dir and self.md_build_dir.exists():
+                shutil.rmtree(self.md_build_dir)
 
     def _get_target_paths(
         self, md_file: Path

@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from sphinx_llm import config_tools
+from sphinx_llm.config_tools import PrimaryConfigChange
 
 
 class _FakeConfig:
@@ -68,10 +69,12 @@ class _FakeConfig:
 )
 def test_encode_decode_round_trip(value):
     """Supported Python/Sphinx config values round-trip with exact types preserved."""
-    raw = config_tools.dump_primary_config({"opt": value})
+    change = PrimaryConfigChange(value=value, has_baseline=True, baseline=value)
+    raw = config_tools.dump_primary_config({"opt": change})
     loaded = config_tools.load_primary_config(raw)
-    assert loaded == {"opt": value}
-    assert type(loaded["opt"]) is type(value)
+    assert loaded == {"opt": change}
+    assert type(loaded["opt"].value) is type(value)
+    assert type(loaded["opt"].baseline) is type(value)
 
 
 def test_path_subclass_round_trips_as_path():
@@ -80,10 +83,12 @@ def test_path_subclass_round_trips_as_path():
     class _SubPath(type(Path())):
         pass
 
-    raw = config_tools.dump_primary_config({"dir": _SubPath("docs/api")})
+    raw = config_tools.dump_primary_config(
+        {"dir": PrimaryConfigChange(value=_SubPath("docs/api"))}
+    )
     loaded = config_tools.load_primary_config(raw)
-    assert loaded == {"dir": Path("docs/api")}
-    assert isinstance(loaded["dir"], Path)
+    assert loaded == {"dir": PrimaryConfigChange(value=Path("docs/api"))}
+    assert isinstance(loaded["dir"].value, Path)
 
 
 @pytest.mark.parametrize(
@@ -114,26 +119,69 @@ def test_encode_rejects_unsupported_and_non_finite_values(value):
         "[]",
         '"a string"',
         "123",
-        json.dumps({"opt": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "unknown"}}),
-        json.dumps({"opt": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "path", "value": 1}}),
+        json.dumps({"opt": "not-an-entry-dict"}),
+        json.dumps({"opt": {"baseline": 1}}),
         json.dumps(
-            {"opt": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "tuple", "value": "no"}}
-        ),
-        json.dumps({"opt": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "set", "value": {}}}),
-        json.dumps(
-            {"opt": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "frozenset", "value": 1}}
-        ),
-        json.dumps(
-            {"opt": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict", "items": {}}}
-        ),
-        json.dumps(
-            {"opt": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict", "items": ["bad"]}}
+            {"opt": {"value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "unknown"}}}
         ),
         json.dumps(
             {
                 "opt": {
-                    config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict",
-                    "items": [[1, 2, 3]],
+                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "path", "value": 1}
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "opt": {
+                    "value": {
+                        config_tools.PRIMARY_CONFIG_TYPE_KEY: "tuple",
+                        "value": "no",
+                    }
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "opt": {
+                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "set", "value": {}}
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "opt": {
+                    "value": {
+                        config_tools.PRIMARY_CONFIG_TYPE_KEY: "frozenset",
+                        "value": 1,
+                    }
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "opt": {
+                    "value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict", "items": {}}
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "opt": {
+                    "value": {
+                        config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict",
+                        "items": ["bad"],
+                    }
+                }
+            }
+        ),
+        json.dumps(
+            {
+                "opt": {
+                    "value": {
+                        config_tools.PRIMARY_CONFIG_TYPE_KEY: "dict",
+                        "items": [[1, 2, 3]],
+                    }
                 }
             }
         ),
@@ -162,7 +210,7 @@ def test_snapshot_env_config_deep_copies_and_skips_uncopyable():
 
 
 def test_changed_env_config_filters_unchanged_extensions_and_unserializable():
-    """Only changed, serializable, non-extensions env options are returned."""
+    """Only changed, serializable, non-extensions env options are returned with baselines."""
 
     class _BrokenEq:
         def __eq__(self, other):
@@ -183,17 +231,19 @@ def test_changed_env_config_filters_unchanged_extensions_and_unserializable():
     values["changed_int"] = 70
     values["changed_list"].append("b")
     values["changed_unserializable"] = object()
-    # Replace broken_eq with a serializable value whose comparison raises.
+    # Replace broken_eq (unserializable baseline) with a serializable value.
     values["broken_eq"] = "after"
     # Simulate an option not present in the original snapshot (e.g. uncopyable before).
     values["added_later"] = ("x", 1)
 
     changed = config_tools.changed_env_config(config, snapshot)
     assert changed == {
-        "changed_int": 70,
-        "changed_list": ["a", "b"],
-        "broken_eq": "after",
-        "added_later": ("x", 1),
+        "changed_int": PrimaryConfigChange(value=70, has_baseline=True, baseline=1),
+        "changed_list": PrimaryConfigChange(
+            value=["a", "b"], has_baseline=True, baseline=["a"]
+        ),
+        "broken_eq": PrimaryConfigChange(value="after", has_baseline=False),
+        "added_later": PrimaryConfigChange(value=("x", 1), has_baseline=False),
     }
 
 
@@ -211,7 +261,7 @@ def test_write_primary_config_returns_none_when_nothing_changed(tmp_path):
 
 
 def test_write_primary_config_writes_json_and_logs(tmp_path):
-    """Changed values are written to _primary_config.json and logged sorted."""
+    """Changed values and baselines are written to _primary_config.json and logged sorted."""
     values = {"z_opt": 1, "a_opt": "before", "same": True}
     config = _FakeConfig(values)
     snapshot = config_tools.snapshot_env_config(config)
@@ -223,8 +273,10 @@ def test_write_primary_config_writes_json_and_logs(tmp_path):
 
     assert path == tmp_path / config_tools.PRIMARY_CONFIG_FILENAME
     assert config_tools.load_primary_config(path.read_text(encoding="utf-8")) == {
-        "z_opt": 70,
-        "a_opt": "hide",
+        "z_opt": PrimaryConfigChange(value=70, has_baseline=True, baseline=1),
+        "a_opt": PrimaryConfigChange(
+            value="hide", has_baseline=True, baseline="before"
+        ),
     }
     info.assert_called_once()
     assert info.call_args.args[1] == "a_opt, z_opt"
@@ -247,17 +299,73 @@ def test_apply_primary_config_applies_known_keys_only(tmp_path, monkeypatch):
     config_file = tmp_path / config_tools.PRIMARY_CONFIG_FILENAME
     config_file.write_text(
         config_tools.dump_primary_config(
-            {"known": ("a", 70), "unknown_html_only": "ignored"}
+            {
+                "known": PrimaryConfigChange(
+                    value=("a", 70), has_baseline=True, baseline=None
+                ),
+                "no_baseline": PrimaryConfigChange(value="applied"),
+                "unknown_html_only": PrimaryConfigChange(value="ignored"),
+            }
         ),
         encoding="utf-8",
     )
     monkeypatch.setenv(config_tools.PRIMARY_CONFIG_ENV, str(config_file))
-    config = _FakeConfig({"known": None}, registered={"known"})
+    config = _FakeConfig(
+        {"known": None, "no_baseline": "before"}, registered={"known", "no_baseline"}
+    )
 
     config_tools.apply_primary_config(SimpleNamespace(), config)
 
     assert config.known == ("a", 70)
+    assert config.no_baseline == "applied"
     assert not hasattr(config, "unknown_html_only")
+
+
+def test_apply_primary_config_preserves_markdown_specific_values(tmp_path, monkeypatch):
+    """Options customized for the Markdown sub-build are not overwritten."""
+
+    class _BrokenEq:
+        def __eq__(self, other):
+            raise RuntimeError("boom")
+
+    config_file = tmp_path / config_tools.PRIMARY_CONFIG_FILENAME
+    config_file.write_text(
+        config_tools.dump_primary_config(
+            {
+                "rst_prolog": PrimaryConfigChange(
+                    value="HTML prefix\nHTML extra",
+                    has_baseline=True,
+                    baseline="HTML prefix",
+                ),
+                "toc_object_entries_show_parents": PrimaryConfigChange(
+                    value="hide",
+                    has_baseline=True,
+                    baseline="domain",
+                ),
+                "broken_eq": PrimaryConfigChange(
+                    value="primary",
+                    has_baseline=True,
+                    baseline="baseline",
+                ),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(config_tools.PRIMARY_CONFIG_ENV, str(config_file))
+    broken = _BrokenEq()
+    config = _FakeConfig(
+        {
+            "rst_prolog": "Markdown prefix",
+            "toc_object_entries_show_parents": "domain",
+            "broken_eq": broken,
+        }
+    )
+
+    config_tools.apply_primary_config(SimpleNamespace(), config)
+
+    assert config.rst_prolog == "Markdown prefix"
+    assert config.toc_object_entries_show_parents == "hide"
+    assert config.broken_eq is broken
 
 
 @pytest.mark.parametrize(
@@ -266,7 +374,9 @@ def test_apply_primary_config_applies_known_keys_only(tmp_path, monkeypatch):
         None,  # missing file
         "{not valid json",
         "[]",
-        json.dumps({"opt": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "unknown"}}),
+        json.dumps(
+            {"opt": {"value": {config_tools.PRIMARY_CONFIG_TYPE_KEY: "unknown"}}}
+        ),
     ],
 )
 def test_apply_primary_config_warns_on_missing_or_corrupt_file(
