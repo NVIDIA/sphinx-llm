@@ -6,11 +6,13 @@ Tests for the sphinx_llm.txt module.
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterable
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
@@ -483,6 +485,13 @@ def test_sequential_markdown_build_reuses_doctrees_after_html_only_config_change
         ),
         documents={"index.rst": "Index\n=====\n", "page.rst": "Page\n====\n"},
     )
+    # Sphinx compares ceiling-microsecond source mtimes against floor-microsecond
+    # read timestamps; backdate the freshly created sources so a fast build
+    # cannot mistake them for modified files in the sub-build.
+    past = time.time() - 2
+    for source_file in source_dir.rglob("*"):
+        if source_file.is_file():
+            os.utime(source_file, (past, past))
     output_dir = tmp_path / "output"
     app = make_sphinx_app(
         srcdir=str(source_dir),
@@ -504,9 +513,14 @@ def test_sequential_markdown_build_reuses_doctrees_after_html_only_config_change
 
 @pytest.mark.parametrize("parallel", [True, False])
 @pytest.mark.parametrize("reuse", [None, True, False])
-def test_markdown_doctree_cache_selection(tmp_path, parallel, reuse):
+def test_markdown_doctree_cache_selection(tmp_path, monkeypatch, parallel, reuse):
     """Only sequential builds with reuse enabled share the primary cache."""
-    config = SimpleNamespace(overrides={}, extensions=["sphinx_llm.txt"])
+    monkeypatch.setenv(sphinx_llm.txt.PRIMARY_CONFIG_ENV, "/stale/primary.json")
+    config = SimpleNamespace(
+        overrides={},
+        extensions=["sphinx_llm.txt"],
+        filter=lambda rebuild: [],
+    )
     if reuse is not None:
         config.llms_txt_reuse_doctrees = reuse
     app = SimpleNamespace(
@@ -524,9 +538,13 @@ def test_markdown_doctree_cache_selection(tmp_path, parallel, reuse):
         with (
             patch("sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile),
             patch("sphinx_llm.txt.subprocess.Popen") as popen,
+            patch("sphinx_llm.txt.logger.warning") as warning,
         ):
             generator.build_markdown_files()
+    warning.assert_not_called()
     command = popen.call_args.args[0]
+    env = popen.call_args.kwargs["env"]
+    assert sphinx_llm.txt.PRIMARY_CONFIG_ENV not in env
     if not parallel and reuse is not False:
         assert command[command.index("-d") + 1] == str(app.doctreedir)
     else:
