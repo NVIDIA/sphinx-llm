@@ -552,6 +552,166 @@ def test_markdown_doctree_cache_selection(tmp_path, monkeypatch, parallel, reuse
         assert "-d" not in command
 
 
+def test_primary_config_round_trip_and_filtering(tmp_path):
+    """Changed serializable env options round-trip; extensions and objects are skipped."""
+    values = {
+        "extensions": ["sphinx_llm.txt"],
+        "unchanged": "same",
+        "opt_int": 1,
+        "opt_tuple": ("a", 2),
+        "opt_set": {"x"},
+        "opt_frozenset": frozenset({"y"}),
+        "opt_path": Path("docs"),
+        "opt_dict": {1: ("nested", Path("sub"))},
+        "opt_non_serializable": "initial",
+        "opt_non_finite": 1.0,
+    }
+
+    class FakeConfig:
+        def filter(self, rebuild):
+            assert rebuild == "env"
+            return [SimpleNamespace(name=k, value=v) for k, v in values.items()]
+
+    app = SimpleNamespace(config=FakeConfig())
+    generator = MarkdownGenerator(app)
+    generator.md_build_dir = tmp_path
+    generator._snapshot_env_config(app, app.config)
+
+    # Mutate after config-inited, including extensions and unsupported values.
+    values["extensions"] = ["sphinx_llm.txt", "extra"]
+    values["opt_int"] = 70
+    values["opt_tuple"] = ("b", 3)
+    values["opt_set"] = {"x", "z"}
+    values["opt_frozenset"] = frozenset({"y", "w"})
+    values["opt_path"] = Path("docs/api")
+    values["opt_dict"] = {1: ("updated", Path("sub/dir"))}
+    values["opt_non_serializable"] = object()
+    values["opt_non_finite"] = float("nan")
+
+    path = generator._write_primary_config()
+    assert path == tmp_path / sphinx_llm.txt.PRIMARY_CONFIG_FILENAME
+    loaded = sphinx_llm.txt._load_primary_config(path.read_text(encoding="utf-8"))
+    assert loaded == {
+        "opt_int": 70,
+        "opt_tuple": ("b", 3),
+        "opt_set": {"x", "z"},
+        "opt_frozenset": frozenset({"y", "w"}),
+        "opt_path": Path("docs/api"),
+        "opt_dict": {1: ("updated", Path("sub/dir"))},
+    }
+
+
+def test_apply_primary_config_applies_known_keys_only(tmp_path, monkeypatch):
+    """_apply_primary_config restores only options registered on config."""
+    config_file = tmp_path / sphinx_llm.txt.PRIMARY_CONFIG_FILENAME
+    config_file.write_text(
+        sphinx_llm.txt._dump_primary_config(
+            {"known": ("a", 70), "unknown_html_only": "ignored"}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(sphinx_llm.txt.PRIMARY_CONFIG_ENV, str(config_file))
+
+    class FakeConfig:
+        def __init__(self):
+            self.known = None
+
+        def __contains__(self, name):
+            return name == "known"
+
+    config = FakeConfig()
+    sphinx_llm.txt._apply_primary_config(SimpleNamespace(), config)
+    assert config.known == ("a", 70)
+    assert not hasattr(config, "unknown_html_only")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,  # missing file
+        "{not valid json",
+        "[]",  # non-object root
+        '{"opt": {"__sphinx_llm_type__": "unknown", "value": 1}}',
+    ],
+)
+def test_apply_primary_config_warns_on_missing_or_corrupt_file(
+    tmp_path, monkeypatch, payload
+):
+    """Missing or corrupt primary config files warn and leave config untouched."""
+    config_file = tmp_path / sphinx_llm.txt.PRIMARY_CONFIG_FILENAME
+    if payload is not None:
+        config_file.write_text(payload, encoding="utf-8")
+    monkeypatch.setenv(sphinx_llm.txt.PRIMARY_CONFIG_ENV, str(config_file))
+
+    class FakeConfig:
+        def __init__(self):
+            self.opt = "original"
+
+        def __contains__(self, name):
+            return name == "opt"
+
+    config = FakeConfig()
+    with patch("sphinx_llm.txt.logger.warning") as warning:
+        sphinx_llm.txt._apply_primary_config(SimpleNamespace(), config)
+
+    warning.assert_called_once()
+    assert config.opt == "original"
+
+
+def test_primary_config_env_passed_only_when_reusing_doctrees(tmp_path, monkeypatch):
+    """Changed env config is passed via env only for sequential doctree-reusing builds."""
+    monkeypatch.setenv(sphinx_llm.txt.PRIMARY_CONFIG_ENV, "/stale/primary.json")
+
+    def run_build(*, parallel: bool, reuse: bool):
+        values = {"probe": "before"}
+
+        class FakeConfig:
+            overrides = {}
+            extensions = ["sphinx_llm.txt"]
+            llms_txt_reuse_doctrees = reuse
+
+            def filter(self, rebuild):
+                return [SimpleNamespace(name=k, value=v) for k, v in values.items()]
+
+        app = SimpleNamespace(
+            config=FakeConfig(),
+            confdir=tmp_path,
+            srcdir=tmp_path,
+            doctreedir=tmp_path / "doctrees",
+            builder=SimpleNamespace(name="html", format="html"),
+            tags=(),
+        )
+        generator = MarkdownGenerator(app)
+        generator.md_build_dir = tmp_path / f"md_{parallel}_{reuse}"
+        generator.parallel = parallel
+        generator._snapshot_env_config(app, app.config)
+        values["probe"] = "after"
+
+        with (tmp_path / f"log_{parallel}_{reuse}.log").open("w") as logfile:
+            with (
+                patch(
+                    "sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile
+                ),
+                patch("sphinx_llm.txt.subprocess.Popen") as popen,
+            ):
+                generator.build_markdown_files()
+        return popen.call_args.kwargs["env"]
+
+    reuse_env = run_build(parallel=False, reuse=True)
+    assert sphinx_llm.txt.PRIMARY_CONFIG_ENV in reuse_env
+    config_path = Path(reuse_env[sphinx_llm.txt.PRIMARY_CONFIG_ENV])
+    assert config_path.is_file()
+    assert sphinx_llm.txt._load_primary_config(
+        config_path.read_text(encoding="utf-8")
+    ) == {"probe": "after"}
+
+    no_reuse_env = run_build(parallel=False, reuse=False)
+    assert sphinx_llm.txt.PRIMARY_CONFIG_ENV not in no_reuse_env
+
+    parallel_env = run_build(parallel=True, reuse=True)
+    assert sphinx_llm.txt.PRIMARY_CONFIG_ENV not in parallel_env
+
+
 def test_rst_files_have_corresponding_output_files(readonly_sphinx_build):
     """Test that all RST files have corresponding HTML and HTML.MD files in output."""
     app, build_dir, source_dir = readonly_sphinx_build
