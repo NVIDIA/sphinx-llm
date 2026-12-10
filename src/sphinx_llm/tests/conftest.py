@@ -16,6 +16,7 @@ with cleanup and failure-artifact retention managed by pytest.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from collections.abc import Generator
@@ -28,8 +29,45 @@ from unittest.mock import MagicMock
 
 import pytest
 from sphinx.application import Sphinx
+from sphinx.config import Config
 
 from sphinx_llm.txt import MarkdownGenerator
+
+
+def _snapshot_mutable_sphinx_config_defaults() -> dict[str, object]:
+    """Capture Sphinx's initial mutable Config.config_values defaults."""
+    defaults: dict[str, object] = {}
+    for name, opt in Config.config_values.items():
+        default = opt[0] if isinstance(opt, tuple) else opt.default
+        if isinstance(default, (dict, list, set)):
+            defaults[name] = copy.deepcopy(default)
+    return defaults
+
+
+_INITIAL_SPHINX_CONFIG_DEFAULTS = _snapshot_mutable_sphinx_config_defaults()
+
+
+def _restore_mutable_sphinx_config_defaults() -> None:
+    """Replace mutable Sphinx Config.config_values defaults with fresh copies.
+
+    Sphinx's ``merge_source_suffix`` mutates ``Config.config_values["source_suffix"]``
+    in place when an extension such as ``myst_parser`` registers ``.md``. That leaks
+    into later in-process ``Sphinx`` apps in the same worker while fresh subprocesses
+    still start with ``{'.rst': 'restructuredtext'}``, invalidating shared doctrees.
+    Replacing the option entry (rather than clearing the dict in place) leaves any
+    previously constructed ``Sphinx`` app's config intact.
+    """
+    for name, initial in _INITIAL_SPHINX_CONFIG_DEFAULTS.items():
+        opt = Config.config_values.get(name)
+        if opt is None:
+            continue
+        fresh = copy.deepcopy(initial)
+        if isinstance(opt, tuple):
+            Config.config_values[name] = (fresh, *opt[1:])
+        else:
+            Config.config_values[name] = type(opt)(
+                fresh, opt.rebuild, opt.valid_types, opt.description
+            )
 
 
 @pytest.fixture(scope="module")
@@ -77,6 +115,7 @@ def make_sphinx_app():
             "warning": StringIO(),
         }
         defaults.update(kwargs)
+        _restore_mutable_sphinx_config_defaults()
         return Sphinx(srcdir=str(source_dir), **defaults)
 
     return make
