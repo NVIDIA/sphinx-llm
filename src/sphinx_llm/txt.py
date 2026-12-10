@@ -399,11 +399,13 @@ class MarkdownGenerator:
 
     def setup(self):
         """Set up the extension."""
-        self.app.connect(
-            "config-inited",
-            self._snapshot_env_config,
-            priority=CONFIG_SNAPSHOT_PRIORITY,
-        )
+        tags = getattr(self.app, "tags", None)
+        if tags is None or not tags.has("sphinx_llm_markdown"):
+            self.app.connect(
+                "config-inited",
+                self._snapshot_env_config,
+                priority=CONFIG_SNAPSHOT_PRIORITY,
+            )
         self.app.connect("builder-inited", self.build_llms_txt)
 
     def _snapshot_env_config(self, app: Sphinx, config) -> None:

@@ -247,6 +247,19 @@ def test_markdown_generator_setup(markdown_app):
     ]
 
 
+def test_markdown_generator_setup_skips_snapshot_in_markdown_subbuild(markdown_app):
+    """The Markdown sub-build does not snapshot env config for another sub-build."""
+    app = markdown_app
+    app.tags = SimpleNamespace(has=lambda tag: tag == "sphinx_llm_markdown")
+    generator = MarkdownGenerator(app)
+
+    generator.setup()
+
+    assert app.connect.call_args_list == [
+        call("builder-inited", generator.build_llms_txt),
+    ]
+
+
 def test_combine_builds_with_exception(markdown_app):
     """Test that combine_builds returns early on exception."""
     app = markdown_app
