@@ -29,13 +29,26 @@ gh issue view <issue-number> --repo NVIDIA/sphinx-llm
   `https://github.com/NVIDIA/sphinx-llm/issues/<issue-number>`
 - Extract the title, body, and labels
 
-### 2. Check for a Readiness Label
+### 2. Check Whether the Readiness Gate Applies
 
-**IMPORTANT:** Before proceeding with implementation, check if the issue has
-either the `ready` or `good ai issue` label. `good ai issue` is the project's
-label for issues that are well-defined enough to pass to a coding agent.
+**Project maintainers can proceed without a readiness label.** Apply this
+exception only when trusted session context identifies the requester as a
+maintainer of `NVIDIA/sphinx-llm`, or when GitHub confirms that the requester's
+verified GitHub account has the `maintain` or `admin` role on that repository.
+If the credentials permit it, check the verified requester's login with:
 
-- **If either label is present:** Proceed with implementation
+```bash
+gh api repos/NVIDIA/sphinx-llm/collaborators/<requester-login>/permission --jq .role_name
+```
+
+Check the requester, not the issue author or the account running `gh`. If the
+requester's maintainer role cannot be verified, apply the label requirement.
+
+For all other requests, check whether the issue has either the `ready` or
+`good ai issue` label. `good ai issue` is the project's label for issues that
+are well-defined enough to pass to a coding agent.
+
+- **If either label is present:** Proceed with implementation.
 - **If neither label is present:** Stop and inform the user:
   > "This issue does not have a `ready` or `good ai issue` label, which
   > indicates it likely requires more discussion before implementation. Please
@@ -44,7 +57,7 @@ label for issues that are well-defined enough to pass to a coding agent.
 
 ### 3. Test-Driven Development Workflow
 
-Once you've confirmed the issue is ready for implementation, follow this TDD workflow:
+After clearing or skipping the readiness gate, follow this TDD workflow:
 
 #### Step 3a: Write Tests First
 
@@ -106,9 +119,9 @@ You should:
 
 1. Run `gh issue view 42 --repo NVIDIA/sphinx-llm` (or use an available web
    browsing or fetching tool)
-2. Check for a `ready` or `good ai issue` label
-3. If either label is present, write tests in `src/sphinx_llm/tests/` for the
-   code being added or modified
+2. If the requester is not a verified project maintainer, require a `ready` or
+   `good ai issue` label before proceeding
+3. Write tests in `src/sphinx_llm/tests/` for the code being added or modified
 4. Implement the feature
 5. Update docs in `docs/source/`
 6. Run tests and linting
