@@ -6,11 +6,13 @@ Tests for the sphinx_llm.txt module.
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterable
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
@@ -22,6 +24,7 @@ import pytest
 from sphinx.application import Sphinx
 from sphinx.errors import ExtensionError
 
+import sphinx_llm.config_tools
 import sphinx_llm.txt
 from sphinx_llm.markdown_builder import LINK_TARGETS_FILENAME
 from sphinx_llm.tests.helpers import HTML_META_PAGE as _HTML_META_PAGE
@@ -237,7 +240,27 @@ def test_markdown_generator_setup(markdown_app):
 
     generator.setup()
 
-    app.connect.assert_called_once_with("builder-inited", generator.build_llms_txt)
+    assert app.connect.call_args_list == [
+        call(
+            "config-inited",
+            generator._snapshot_env_config,
+            priority=sphinx_llm.txt.CONFIG_SNAPSHOT_PRIORITY,
+        ),
+        call("builder-inited", generator.build_llms_txt),
+    ]
+
+
+def test_markdown_generator_setup_skips_snapshot_in_markdown_subbuild(markdown_app):
+    """The Markdown sub-build does not snapshot env config for another sub-build."""
+    app = markdown_app
+    app.tags = SimpleNamespace(has=lambda tag: tag == "sphinx_llm_markdown")
+    generator = MarkdownGenerator(app)
+
+    generator.setup()
+
+    assert app.connect.call_args_list == [
+        call("builder-inited", generator.build_llms_txt),
+    ]
 
 
 def test_combine_builds_with_exception(markdown_app):
@@ -432,36 +455,231 @@ def test_disabled_doctree_reuse_isolates_builder_specific_content(
     assert not (output_dir / "_markdown_build").exists()
 
 
+@pytest.mark.parametrize("builder", ["html", "dirhtml"])
+@pytest.mark.parametrize("value", ["hide", 70])
+def test_sequential_markdown_build_reuses_doctrees_after_html_only_config_change(
+    tmp_path, builder, value, make_sphinx_project, make_sphinx_app
+):
+    """Config an HTML theme changes after conf.py must not force a full re-read.
+
+    Themes such as nvidia-sphinx-theme set env-rebuild options at
+    ``builder-inited`` and are only loaded by HTML builders. Without carrying
+    those values over, Sphinx discards the shared cache and the Markdown
+    sub-build reads (and executes notebooks in) every document again.
+    """
+    reads = tmp_path / "reads.log"
+    source_dir = make_sphinx_project(
+        config=(
+            'extensions = ["sphinx_llm.txt"]\n'
+            'root_doc = "index"\n'
+            "def set_html_only_value(app):\n"
+            '    if app.builder.format == "html":\n'
+            f"        app.config.probe_html_only = {value!r}\n"
+            "def record_read(app, docname, source):\n"
+            '    build = "markdown" if app.tags.has("sphinx_llm_markdown") else "html"\n'
+            f"    with open({str(reads)!r}, 'a') as f:\n"
+            "        f.write(f'{build} {docname}\\n')\n"
+            "def setup(app):\n"
+            '    app.add_config_value("probe_html_only", None, "env")\n'
+            '    app.connect("builder-inited", set_html_only_value)\n'
+            '    app.connect("source-read", record_read)\n'
+        ),
+        documents={"index.rst": "Index\n=====\n", "page.rst": "Page\n====\n"},
+    )
+    # Sphinx compares ceiling-microsecond source mtimes against floor-microsecond
+    # read timestamps; backdate the freshly created sources so a fast build
+    # cannot mistake them for modified files in the sub-build.
+    past = time.time() - 2
+    for source_file in source_dir.rglob("*"):
+        if source_file.is_file():
+            os.utime(source_file, (past, past))
+    output_dir = tmp_path / "output"
+    app = make_sphinx_app(
+        srcdir=str(source_dir),
+        outdir=str(output_dir),
+        doctreedir=str(tmp_path / "doctrees"),
+        buildername=builder,
+        confoverrides={"llms_txt_build_parallel": False},
+        freshenv=True,
+    )
+    app.build()
+
+    assert app.statuscode == 0
+    assert (output_dir / "index.html.md").exists()
+    assert sorted(reads.read_text(encoding="utf-8").splitlines()) == [
+        "html index",
+        "html page",
+    ]
+
+
 @pytest.mark.parametrize("parallel", [True, False])
 @pytest.mark.parametrize("reuse", [None, True, False])
-def test_markdown_doctree_cache_selection(tmp_path, parallel, reuse):
+def test_markdown_doctree_cache_selection(
+    tmp_path, monkeypatch, make_subbuild_generator, parallel, reuse
+):
     """Only sequential builds with reuse enabled share the primary cache."""
-    config = SimpleNamespace(overrides={}, extensions=["sphinx_llm.txt"])
-    if reuse is not None:
-        config.llms_txt_reuse_doctrees = reuse
-    app = SimpleNamespace(
-        config=config,
-        confdir=tmp_path,
-        srcdir=tmp_path,
-        doctreedir=tmp_path / "doctrees",
-        builder=SimpleNamespace(name="html", format="html"),
-        tags=(),
+    monkeypatch.setenv(sphinx_llm.txt.PRIMARY_CONFIG_ENV, "/stale/primary.json")
+    generator = make_subbuild_generator(
+        parallel=parallel, reuse=reuse, md_build_dir=tmp_path / "markdown"
     )
-    generator = MarkdownGenerator(app)
-    generator.md_build_dir = tmp_path / "markdown"
-    generator.parallel = parallel
     with (tmp_path / "markdown.log").open("w") as logfile:
         with (
             patch("sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile),
             patch("sphinx_llm.txt.subprocess.Popen") as popen,
+            patch("sphinx_llm.txt.logger.warning") as warning,
         ):
             generator.build_markdown_files()
+    warning.assert_not_called()
     command = popen.call_args.args[0]
+    env = popen.call_args.kwargs["env"]
+    assert sphinx_llm.txt.PRIMARY_CONFIG_ENV not in env
     if not parallel and reuse is not False:
-        assert command[command.index("-d") + 1] == str(app.doctreedir)
+        assert command[command.index("-d") + 1] == str(generator.app.doctreedir)
     else:
         # Without -d, Sphinx puts doctrees under the Markdown output directory.
         assert "-d" not in command
+
+
+def test_primary_config_env_passed_only_when_reusing_doctrees(
+    tmp_path, monkeypatch, make_subbuild_generator
+):
+    """Changed env config is passed via env only for sequential doctree-reusing builds."""
+    monkeypatch.setenv(
+        sphinx_llm.config_tools.PRIMARY_CONFIG_ENV, "/stale/primary.json"
+    )
+
+    def run_build(*, parallel: bool, reuse: bool):
+        values = {"probe": "before"}
+        generator = make_subbuild_generator(
+            parallel=parallel,
+            reuse=reuse,
+            env_values=values,
+            md_build_dir=tmp_path / f"md_{parallel}_{reuse}",
+        )
+        generator._snapshot_env_config(generator.app, generator.app.config)
+        values["probe"] = "after"
+
+        with (tmp_path / f"log_{parallel}_{reuse}.log").open("w") as logfile:
+            with (
+                patch(
+                    "sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile
+                ),
+                patch("sphinx_llm.txt.subprocess.Popen") as popen,
+            ):
+                generator.build_markdown_files()
+        return popen.call_args.kwargs["env"]
+
+    reuse_env = run_build(parallel=False, reuse=True)
+    assert sphinx_llm.config_tools.PRIMARY_CONFIG_ENV in reuse_env
+    config_path = Path(reuse_env[sphinx_llm.config_tools.PRIMARY_CONFIG_ENV])
+    assert config_path.is_file()
+    assert sphinx_llm.config_tools.load_primary_config(
+        config_path.read_text(encoding="utf-8")
+    ) == {
+        "probe": sphinx_llm.config_tools.PrimaryConfigChange(
+            value="after", baseline="before"
+        )
+    }
+
+    no_reuse_env = run_build(parallel=False, reuse=False)
+    assert sphinx_llm.config_tools.PRIMARY_CONFIG_ENV not in no_reuse_env
+
+    parallel_env = run_build(parallel=True, reuse=True)
+    assert sphinx_llm.config_tools.PRIMARY_CONFIG_ENV not in parallel_env
+
+
+def test_build_markdown_files_cleans_up_staging_dir_when_spawn_fails(
+    tmp_path, make_subbuild_generator
+):
+    """A failed subprocess launch removes the temporary directory and config file."""
+    values = {"probe": "before"}
+    generator = make_subbuild_generator(parallel=False, reuse=True, env_values=values)
+    generator._snapshot_env_config(generator.app, generator.app.config)
+    values["probe"] = "after"
+
+    with (tmp_path / "spawn_fail.log").open("w") as logfile:
+        with (
+            patch("sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile),
+            patch(
+                "sphinx_llm.txt.subprocess.Popen",
+                side_effect=OSError("spawn failed"),
+            ),
+        ):
+            generator.build_markdown_files()
+
+    assert generator.md_build_process is None
+    assert not generator.md_build_dir.exists()
+
+
+def test_build_markdown_files_still_launches_on_primary_config_write_error_with_werror(
+    tmp_path, make_subbuild_generator
+):
+    """A primary-config write failure warns without aborting launch under fail-fast -W."""
+    generator = make_subbuild_generator(parallel=False, reuse=True)
+    generator.app.warningiserror = True
+
+    with (tmp_path / "werror.log").open("w") as logfile:
+        with (
+            patch("sphinx_llm.txt.tempfile.NamedTemporaryFile", return_value=logfile),
+            patch.object(
+                generator,
+                "_write_primary_config",
+                side_effect=OSError("disk full"),
+            ),
+            patch("sphinx_llm.txt.subprocess.Popen") as popen,
+            patch("sphinx_llm.txt.logger.warning") as warning,
+        ):
+            generator.build_markdown_files()
+
+    warning.assert_called_once()
+    popen.assert_called_once()
+    assert (
+        sphinx_llm.config_tools.PRIMARY_CONFIG_ENV not in popen.call_args.kwargs["env"]
+    )
+    if hasattr(sphinx_llm.txt.logging, "skip_warningiserror"):
+        assert generator.app.statuscode == 1
+
+
+def test_sequential_markdown_build_preserves_markdown_specific_prolog(
+    tmp_path, make_sphinx_project, make_sphinx_app
+):
+    """A Markdown-specific conf.py value is preserved even if HTML also mutates it."""
+    source_dir = make_sphinx_project(
+        config=(
+            'extensions = ["sphinx_llm.txt"]\n'
+            'root_doc = "index"\n'
+            'if tags.has("sphinx_llm_markdown"):\n'
+            '    rst_prolog = ".. |audience| replace:: AGENT_VALUE"\n'
+            "else:\n"
+            '    rst_prolog = ".. |audience| replace:: HUMAN_VALUE"\n'
+            "def append_html_prolog(app):\n"
+            '    if app.builder.format == "html":\n'
+            '        app.config.rst_prolog += "\\n"\n'
+            "def setup(app):\n"
+            '    app.connect("builder-inited", append_html_prolog)\n'
+        ),
+        documents={"index.rst": "Index\n=====\n\nAudience: |audience|\n"},
+    )
+    past = time.time() - 2
+    for source_file in source_dir.rglob("*"):
+        if source_file.is_file():
+            os.utime(source_file, (past, past))
+    output_dir = tmp_path / "output"
+    app = make_sphinx_app(
+        srcdir=str(source_dir),
+        outdir=str(output_dir),
+        doctreedir=str(tmp_path / "doctrees"),
+        buildername="html",
+        confoverrides={"llms_txt_build_parallel": False},
+        freshenv=True,
+    )
+    app.build()
+
+    assert app.statuscode == 0
+    assert "HUMAN_VALUE" in (output_dir / "index.html").read_text(encoding="utf-8")
+    markdown = (output_dir / "index.html.md").read_text(encoding="utf-8")
+    assert "AGENT_VALUE" in markdown
+    assert "HUMAN_VALUE" not in markdown
 
 
 def test_rst_files_have_corresponding_output_files(readonly_sphinx_build):

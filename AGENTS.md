@@ -69,6 +69,9 @@ uv run --group docs sphinx-build docs/source docs/build/html
 
 - `src/sphinx_llm/txt.py`: the `sphinx_llm.txt` extension. Runs the Markdown
   sub-build and publishes Markdown versions and llms.txt indexes.
+- `src/sphinx_llm/config_tools.py`: serializes and restores `env`-rebuild
+  configuration values passed from the Primary build to a doctree-reusing
+  Markdown sub-build.
 - `src/sphinx_llm/markdown_builder.py`: the private `llms-markdown` builder used
   inside the Markdown sub-build.
 - `src/sphinx_llm/extract_prose.py`: extracts link-free prose for page summaries.

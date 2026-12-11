@@ -22,6 +22,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Fixed sequential Markdown builds re-reading every source instead of reusing
+  the primary doctrees when an HTML theme or other HTML-only extension sets
+  env-rebuild options after `conf.py` loads (for example
+  `nvidia-sphinx-theme` setting `toc_object_entries_show_parents`). Projects
+  that execute notebooks with nbsphinx no longer run them twice.
 - Fixed incremental builds keeping stale `docref` summaries in pages whose
   sources did not change when the summary changed for another reason, such as
   a provider setting supplied only through an environment variable.

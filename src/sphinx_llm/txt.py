@@ -36,6 +36,13 @@ from sphinx.util import logging
 from sphinx.util.matching import patmatch
 from sphinx.util.osutil import relative_uri
 
+from .config_tools import (
+    CONFIG_SNAPSHOT_PRIORITY,
+    PRIMARY_CONFIG_ENV,
+    apply_primary_config,
+    snapshot_env_config,
+    write_primary_config,
+)
 from .extract_prose import extract_prose, markdown_lines_to_plain_text
 from .markdown_builder import (
     LINK_TARGETS_FILENAME,
@@ -379,6 +386,8 @@ class MarkdownGenerator:
         self.md_build_process = None
         self.md_build_logfile = None
         self.parallel = None
+        self._config_after_init: dict[str, Any] = {}
+        self._primary_config_path: Path | None = None
         self._summary_cache: dict[str, dict[str, str]] | None = None
         self._loaded_summary_cache_path: Path | None = None
         self._generated_llms_full_path: Path | None = None
@@ -388,7 +397,24 @@ class MarkdownGenerator:
 
     def setup(self):
         """Set up the extension."""
+        tags = getattr(self.app, "tags", None)
+        if tags is None or not tags.has("sphinx_llm_markdown"):
+            self.app.connect(
+                "config-inited",
+                self._snapshot_env_config,
+                priority=CONFIG_SNAPSHOT_PRIORITY,
+            )
         self.app.connect("builder-inited", self.build_llms_txt)
+
+    def _snapshot_env_config(self, app: Sphinx, config) -> None:
+        """Record env-rebuild config values as loaded from conf.py."""
+        self._config_after_init = snapshot_env_config(config)
+
+    def _write_primary_config(self) -> Path | None:
+        """Write changed env-rebuild values for a doctree-sharing sub-build."""
+        return write_primary_config(
+            self.app.config, self._config_after_init, self.md_build_dir
+        )
 
     def add_discovery_metadata(
         self,
@@ -506,6 +532,8 @@ class MarkdownGenerator:
             logger.warning(
                 "Markdown build process not found, skipping build output combination"
             )
+            if self.md_build_dir and self.md_build_dir.exists():
+                shutil.rmtree(self.md_build_dir)
             return
 
         if self.md_build_process.poll() is None:
@@ -664,11 +692,32 @@ class MarkdownGenerator:
             # Sequential builds can reuse the primary doctrees unless disabled
             # for builder-specific read transforms. Parallel builds must always
             # use Sphinx's default cache under the temporary Markdown output.
+            self._primary_config_path = None
             if not self.parallel and getattr(
                 self.app.config, "llms_txt_reuse_doctrees", True
             ):
                 sphinx_build_cmd.append("-d")
                 sphinx_build_cmd.append(str(self.app.doctreedir))
+                try:
+                    self._primary_config_path = self._write_primary_config()
+                except Exception as exc:
+                    # The sub-build still works; it may just re-read sources.
+                    # Under fail-fast warningiserror (Sphinx 5-7), emitting a
+                    # warning directly would abort before launching the sub-build.
+                    skip_warningiserror = getattr(logging, "skip_warningiserror", None)
+                    warningiserror = getattr(self.app, "warningiserror", False)
+                    warning_context = (
+                        skip_warningiserror()
+                        if skip_warningiserror and warningiserror
+                        else nullcontext()
+                    )
+                    with warning_context:
+                        logger.warning(
+                            "Could not pass primary build config to the markdown build: %s",
+                            exc,
+                        )
+                    if skip_warningiserror and warningiserror:
+                        self.app.statuscode = 1
 
             logger.info(
                 f"Spawning additional sphinx subprocess to build markdown files for llms.txt: {' '.join(sphinx_build_cmd)}"
@@ -687,8 +736,12 @@ class MarkdownGenerator:
                     )
             except Exception as exc:
                 logger.error(f"Failed to run sphinx-build subprocess: {exc}")
+                if self.md_build_dir and self.md_build_dir.exists():
+                    shutil.rmtree(self.md_build_dir)
         except Exception as e:
             logger.error(f"Failed to generate markdown files: {e}")
+            if self.md_build_dir and self.md_build_dir.exists():
+                shutil.rmtree(self.md_build_dir)
 
     def _get_target_paths(
         self, md_file: Path
@@ -1177,6 +1230,9 @@ class MarkdownGenerator:
         up and prunes cached summaries keyed on the request body.
         """
         environment = os.environ.copy()
+        environment.pop(PRIMARY_CONFIG_ENV, None)
+        if self._primary_config_path is not None:
+            environment[PRIMARY_CONFIG_ENV] = str(self._primary_config_path)
         try:
             extra_body = self._get_summary_extra_body()
         except ExtensionError:
@@ -1546,6 +1602,11 @@ def setup(app: Sphinx) -> dict[str, Any]:
     if app.tags.has("sphinx_llm_markdown"):
         app.setup_extension("sphinx_markdown_builder")
         app.add_builder(SphinxLlmMarkdownBuilder)
+        app.connect(
+            "config-inited",
+            apply_primary_config,
+            priority=CONFIG_SNAPSHOT_PRIORITY,
+        )
     app.add_config_value("llms_txt_enabled", True, "")
     app.add_config_value("llms_txt_description", "", "env")
     app.add_config_value("llms_txt_details", "", "env")
