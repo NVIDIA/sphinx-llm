@@ -6,5 +6,4 @@ that heading and retains this paragraph and the text heading below.
 
 ## Text heading
 
-Use a text heading when the title should appear in both outputs. See the
-[generated Markdown](html-only-heading.html.md) to compare the two formats.
+Use a text heading when the title should appear in both outputs.
