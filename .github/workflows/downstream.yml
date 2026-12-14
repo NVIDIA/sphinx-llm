@@ -35,6 +35,10 @@ jobs:
             # Breathe's examples include invalid C++ declarations that warn even
             # without sphinx-llm. Keep warnings visible, as for other downstreams.
             build_command: "python -m sphinx -b html -E documentation/source documentation/build/html"
+          - repo: python-attrs/attrs
+            install_command: "uv pip install --group docs -e ."
+            # Mirror attrs' own tox docs-build flags so warnings fail as they do upstream.
+            build_command: "python -m sphinx -n -T -W -b html docs/ docs/_build/html"
 
     steps:
       - name: Checkout repository
