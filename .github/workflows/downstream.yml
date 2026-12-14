@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/downstream.yml
+      - src/sphinx_llm/**
+      - pyproject.toml
   schedule:
     - cron: "0 1 * * *"
 
@@ -18,20 +20,21 @@ jobs:
     runs-on: ubuntu-latest
     if: github.repository == 'NVIDIA/sphinx-llm'
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.12"]
         downstream-project:
           - repo: nolar/kopf
             install_command: "uv pip install --group docs -e ."
-            build_command: "sphinx-build docs/ docs/_build/ -b html"
+            build_command: "python -m sphinx -b html docs/ docs/_build/"
           - repo: kr8s-org/kr8s
-            install_command: "uv sync --dev"
-            build_command: "uv run --dev sphinx-build docs/ docs/_build/"
+            install_command: "uv sync --active --dev"
+            build_command: "python -m sphinx -b html docs/ docs/_build/"
           - repo: breathe-doc/breathe
-            install_command: "sudo apt-get update && sudo apt-get install --yes doxygen graphviz libenchant-2-2 && uv pip install --group build --group docs --editable . && uv run --active --no-sync make parser data"
+            install_command: "sudo apt-get update && sudo apt-get install --yes doxygen graphviz libenchant-2-2 && uv pip install --group build --group docs --editable . && make parser data"
             # Breathe's examples include invalid C++ declarations that warn even
             # without sphinx-llm. Keep warnings visible, as for other downstreams.
-            build_command: "uv run --active --no-sync python -m sphinx -b html -E documentation/source documentation/build/html"
+            build_command: "python -m sphinx -b html -E documentation/source documentation/build/html"
 
     steps:
       - name: Checkout repository
@@ -60,26 +63,41 @@ jobs:
 
       - name: Install sphinx-llm
         run: |
+          # Test this checkout (main on scheduled runs), not a downstream pin.
           uv pip install -e .
-          for conf in $(find ${{ matrix.downstream-project.repo }} -name "conf.py"); do
+          while IFS= read -r -d '' conf; do
             printf '\nif "sphinx_llm.txt" not in extensions:\n    extensions.append("sphinx_llm.txt")\n' >> "$conf"
-          done
+          done < <(find ${{ matrix.downstream-project.repo }} -type f -name 'conf.py' -print0)
 
       - name: Build Downstream Project
         id: build-downstream-project
         run: |
+          # Use the activated environment directly, without syncing again.
           cd ${{ matrix.downstream-project.repo }}
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          import sphinx_llm.txt
+
+          source = Path(sphinx_llm.txt.__file__).resolve()
+          expected = Path(os.environ["GITHUB_WORKSPACE"]).resolve() / "src/sphinx_llm/txt.py"
+          if source != expected:
+              raise SystemExit(f"Expected Sphinx LLM from {expected}, loaded {source}")
+          print(f"Using Sphinx LLM from {source}")
+          PY
           ${{ matrix.downstream-project.build_command }}
 
       - name: Check for llms.txt build files
         run: |
-          found=$(find ${{ matrix.downstream-project.repo }} \( -name "llms.txt" -o -name "llms-full.txt" -o -name "*.html.md" \))
-          if [ -z "$found" ]; then
-            echo "No build files found"
-            exit 1
-          fi
-          echo "Build files found:"
-          echo "$found"
+          for artifact in llms.txt '*.html.md'; do
+            found=$(find ${{ matrix.downstream-project.repo }} -type f -name "$artifact" -size +0c -print -quit)
+            if [ -z "$found" ]; then
+              echo "No non-empty $artifact build file found"
+              exit 1
+            fi
+            echo "Found $found"
+          done
 
       - name: Open issue if build fails
         if: failure() && github.event_name != 'pull_request'
