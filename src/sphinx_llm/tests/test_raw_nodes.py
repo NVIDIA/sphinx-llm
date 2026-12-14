@@ -124,3 +124,24 @@ def test_generated_outputs_filter_html_raw_nodes(tmp_path: Path) -> None:
     _assert_markdown_raw_filtering(
         (output_dir / "llms-full.txt").read_text(encoding="utf-8")
     )
+
+
+def test_generated_markdown_omits_heading_with_only_raw_html(
+    make_sphinx_project, build_sphinx_app
+) -> None:
+    source = make_sphinx_project(
+        config='extensions = ["myst_parser", "sphinx_llm.txt"]\n',
+        documents={
+            "index.md": '# <img src="logo.svg" alt="Project logo" />\n\n'
+            "Intro paragraph.\n\n"
+            "## Visible heading\n\n"
+            "Body paragraph.\n",
+        },
+    )
+    _, output, _ = build_sphinx_app(source)
+
+    assert 'alt="Project logo"' in (output / "index.html").read_text(encoding="utf-8")
+    markdown = (output / "index.html.md").read_text(encoding="utf-8")
+    assert markdown.startswith("Intro paragraph.\n")
+    assert "## Visible heading\n" in markdown
+    assert "Body paragraph." in markdown

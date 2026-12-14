@@ -15,6 +15,7 @@ from sphinx import addnodes
 from sphinx.config import Config
 from sphinx.errors import ConfigError
 from sphinx_markdown_builder.builder import MarkdownBuilder
+from sphinx_markdown_builder.contexts import NoLineBreakContext
 from sphinx_markdown_builder.translator import MarkdownTranslator
 
 LINK_TOKEN_PREFIX = "sphinx-llm:"
@@ -74,6 +75,13 @@ class SphinxLlmMarkdownTranslator(MarkdownTranslator):
         # Work around https://github.com/liran-funaro/sphinx-markdown-builder/issues/74.
         # This can be removed if/when raw-format filtering is implemented upstream.
         raise nodes.SkipNode
+
+    def depart_title(self, node: nodes.title) -> None:
+        """Omit titles left empty by filtering, such as an HTML-only logo."""
+        if not NoLineBreakContext.make(self.ctx):
+            self._ctx_queue.pop()
+            return
+        self._pop_context(node)
 
     def _adjust_url(self, url: str) -> str:
         if url.startswith(LINK_TOKEN_PREFIX):
