@@ -79,3 +79,9 @@ its own source read rather than the HTML doctree cache.
    :maxdepth: 1
 
    developers/index
+
+.. toctree::
+   :caption: Examples
+   :maxdepth: 1
+
+   html-only-heading
