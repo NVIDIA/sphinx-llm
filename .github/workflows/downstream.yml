@@ -35,6 +35,12 @@ jobs:
             # Breathe's examples include invalid C++ declarations that warn even
             # without sphinx-llm. Keep warnings visible, as for other downstreams.
             build_command: "python -m sphinx -b html -E documentation/source documentation/build/html"
+          - repo: python-attrs/attrs
+            install_command: "uv pip install --group docs -e ."
+            # Mirror attrs' own tox docs-build flags so warnings fail as they do upstream.
+            build_command: "python -m sphinx -n -T -W -b html docs/ docs/_build/html"
+            # attrs sets llms_txt_suffix_mode = "replace", so pages are page.md.
+            markdown_path: "*/docs/_build/html/*.md"
 
     steps:
       - name: Checkout repository
@@ -89,9 +95,11 @@ jobs:
           ${{ matrix.downstream-project.build_command }}
 
       - name: Check for llms.txt build files
+        env:
+          MARKDOWN_PATH: ${{ matrix.downstream-project.markdown_path || '*.html.md' }}
         run: |
-          for artifact in llms.txt '*.html.md'; do
-            found=$(find ${{ matrix.downstream-project.repo }} -type f -name "$artifact" -size +0c -print -quit)
+          for artifact in '*/llms.txt' "$MARKDOWN_PATH"; do
+            found=$(find ${{ matrix.downstream-project.repo }} -type f -path "$artifact" -size +0c -print -quit)
             if [ -z "$found" ]; then
               echo "No non-empty $artifact build file found"
               exit 1
