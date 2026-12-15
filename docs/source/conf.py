@@ -24,3 +24,5 @@ llms_txt_details = """The project provides two extensions:
 # Exercise isolated sequential Markdown builds on the primary site.
 llms_txt_build_parallel = False
 llms_txt_reuse_doctrees = False
+
+html_static_path = ["_static"]
