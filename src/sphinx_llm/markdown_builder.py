@@ -66,6 +66,13 @@ def validate_suppress_unknown_node_warnings(_app, config: Config) -> None:
 class SphinxLlmMarkdownTranslator(MarkdownTranslator):
     """Preserve document targets until sphinx-llm selects output paths."""
 
+    def visit_mermaid(self, node: nodes.Element) -> None:
+        """Preserve Mermaid source in a fenced Markdown code block."""
+        code = node["code"]
+        block = nodes.literal_block(code, code, language="mermaid")
+        block.walkabout(self)
+        raise nodes.SkipNode
+
     def visit_raw(self, node: nodes.raw) -> None:
         """Emit only raw content intended for Markdown output."""
         formats = {value.casefold() for value in node.get("format", "").split()}
